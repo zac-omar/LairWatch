@@ -1,0 +1,3018 @@
+-- LairWatch: the settings window, built as the first game's telegraph addon built its own. Its pages
+-- are tabs down the left side: General (what isn't one telegraph's), All telegraphs (one change to
+-- many at a time), Guardians (the spawn timers, the next guardian's timer, the pointer, the next
+-- guardian's marks and the arrival line), then one per class, yours first. A class's page lists its
+-- telegraphs by kind, with the chosen one's settings beside the list. The minimap button (a compass)
+-- and /lairs open it. Every change is saved at once (LairWatchDB) and seen at once.
+--
+-- Everything is drawn from plain frames and the client's own textures (all in the base MPQs), no
+-- templates, so it looks and works the same wherever the game runs.
+
+LairWatch = LairWatch or {};
+local LW = LairWatch;
+local floor, max, min = math.floor, math.max, math.min;
+local getn = table.getn;
+local PI = math.pi;
+
+local O = { swatches = {}, panels = {} };
+LW.options = O;
+
+local SOLID = "Interface\\Buttons\\WHITE8X8";
+local ROUND = "Interface\\CharacterFrame\\TempPortraitAlphaMask";
+local BACKDROP = {
+	bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+	edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+	tile = true, tileSize = 16, edgeSize = 16,
+	insets = { left = 4, right = 4, top = 4, bottom = 4 },
+};
+local FLAT = {
+	bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+	edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+	tile = true, tileSize = 8, edgeSize = 10,
+	insets = { left = 2, right = 2, top = 2, bottom = 2 },
+};
+O.BACKDROP, O.FLAT = BACKDROP, FLAT;
+local PRESETS = {
+	{ 1, 0.25, 0.25 }, { 1, 0.6, 0.15 }, { 1, 0.95, 0.3 }, { 0.35, 1, 0.35 },
+	{ 0.3, 0.9, 1 }, { 0.35, 0.5, 1 }, { 0.75, 0.45, 1 }, { 1, 1, 1 },
+};
+local CLASSES = { "WARRIOR", "PALADIN", "HUNTER", "ROGUE", "PRIEST", "DEATHKNIGHT", "SHAMAN", "MAGE", "WARLOCK",
+	"MONK", "DRUID", "DEMONHUNTER" };
+local CLASS_NAMES = { WARRIOR = "Warrior", PALADIN = "Paladin", HUNTER = "Hunter", ROGUE = "Rogue", PRIEST = "Priest",
+	DEATHKNIGHT = "Death Knight", SHAMAN = "Shaman", MAGE = "Mage", WARLOCK = "Warlock", MONK = "Monk", DRUID = "Druid",
+	DEMONHUNTER = "Demon Hunter" };
+local CLASS_ICONS = {
+	WARRIOR = "Interface\\Icons\\Ability_Warrior_DefensiveStance", PALADIN = "Interface\\Icons\\Spell_Holy_HolyBolt",
+	HUNTER = "Interface\\Icons\\Ability_Marksmanship", ROGUE = "Interface\\Icons\\Ability_BackStab",
+	PRIEST = "Interface\\Icons\\Spell_Holy_Heal", DEATHKNIGHT = "Interface\\Icons\\Spell_Deathknight_ClassIcon",
+	SHAMAN = "Interface\\Icons\\Spell_Nature_BloodLust", MAGE = "Interface\\Icons\\Spell_Frost_FrostBolt02",
+	WARLOCK = "Interface\\Icons\\Spell_Shadow_ShadowBolt", DRUID = "Interface\\Icons\\Ability_Druid_CatForm",
+	MONK = "Interface\\Icons\\Spell_Nature_HealingWaveGreater", DEMONHUNTER = "Interface\\Icons\\Spell_Shadow_Metamorphosis",
+};
+O.CLASSES, O.CLASS_NAMES = CLASSES, CLASS_NAMES;
+local KINDS = { "Spells", "Talents", "Set bonuses", "Jewelry" };
+local ICONS = {
+	general = "Interface\\Icons\\INV_Misc_Gear_01",
+	all = "Interface\\Icons\\Spell_Holy_HolyNova",
+	guardians = "Interface\\Icons\\INV_Misc_PocketWatch_01",
+	sounds = "Interface\\Icons\\INV_Misc_Drum_02",
+	icons = "Interface\\Icons\\Spell_Holy_BorrowedTime",
+	class = "Interface\\Icons\\INV_Misc_QuestionMark",
+	addon = "Interface\\Icons\\Ability_Hunter_Pathfinding",   -- a compass rose
+};
+O.ICON = ICONS.addon;
+
+local W, H = 800, 600;          -- the window
+local NAV_W, LIST_W = 150, 184; -- the tabs, a page's list
+local TOP = 112;                -- where a page's list and settings start, below its heading
+local BODY_H = H - TOP - 12;
+local CX = 124;                 -- where a row's controls start, right of its label
+
+-- The settings the window doesn't show: the rings round the guardians, shelved in 1.12 (kept, for
+-- when they come back), and the colours only they use.
+O.SHELVED = { wake = true, reach = true, leash = true, fill = true, glow = true, pop = true, lairText = true,
+	wakeYd = true, reachYd = true, leashYd = true, warnYd = true };
+O.SHELVED_COLORS = { hot = true, reach = true, leash = true, edge = true };
+
+local win;              -- the window, made the first time it opens
+local page;             -- the page shown: "general", "all", "guardians" or a class
+local selected;         -- the telegraph whose settings show
+local refreshers = {};  -- the header's, the tabs' and the list's
+local ui = {};          -- the window's parts
+O.ui = ui;
+
+local ShowPage;         -- below; the tabs call it
+
+local function Cfg()
+	return (LW.Settings());
+end
+local function TL()
+	return LW.tele;
+end
+local function TeleSaved()
+	return TL() and TL().Saved() or {};
+end
+local function HeroClass()
+	return TL() and TL().HeroClass() or nil;
+end
+
+local function Piece(t)
+	t:SetTexture(SOLID);
+	return t;
+end
+
+-- Whatever a change touches outside the drawing (which reads the settings each frame).
+local Refresh;
+local function Changed()
+	if LW.Sounds then
+		LW.Sounds.Refresh();
+	end
+	if LW.cursor then
+		LW.cursor.Refresh();
+	end
+	if LW.ApplyPanel then
+		LW.ApplyPanel();
+	end
+	if O.button then
+		O.PlaceButton();
+	end
+	if win and win:IsShown() then
+		Refresh();
+	end
+end
+LW.OnSettingsChanged = Changed;
+
+Refresh = function()
+	for i = 1, getn(refreshers) do
+		refreshers[i]();
+	end
+	if ui.panel and ui.panel:IsShown() and selected then
+		for i = 1, getn(ui.panel.refreshers) do
+			ui.panel.refreshers[i]();
+		end
+	end
+	for _, p in ipairs(O.panels) do
+		if p ~= ui.panel and p:IsShown() then
+			for i = 1, getn(p.refreshers) do
+				p.refreshers[i]();
+			end
+		end
+	end
+end
+O.Refresh = function()
+	if win then
+		Refresh();
+	end
+end
+
+-- After a change: what it touches, then the window.
+local function Done()
+	if LW.Sounds then
+		LW.Sounds.Refresh();
+	end
+	if LW.cursor then
+		LW.cursor.Refresh();
+	end
+	if LW.ApplyPanel then
+		LW.ApplyPanel();
+	end
+	if O.button then
+		O.PlaceButton();
+	end
+	Refresh();
+end
+
+local function ClassColor(class)
+	local c = TL() and TL().CLASS_RGB and TL().CLASS_RGB[class];
+	return c or { 1, 0.82, 0 };
+end
+
+local function Pct(v) return string.format("%d%%", floor(v * 100 + 0.5)); end
+local function Px(v) return string.format("%g px", v); end
+local function Yd(v) return string.format("%g yd", v); end
+local function Sec(v) return string.format("%.1f sec", v); end
+O.Pct, O.Px, O.Yd, O.Sec = Pct, Px, Yd, Sec;
+
+-- ─── pieces ──────────────────────────────────────────────────────────────────────────────────
+
+local function Label(parent, text, font)
+	local fs = parent:CreateFontString(nil, "OVERLAY", font or "GameFontHighlightSmall");
+	fs:SetText(text or "");
+	return fs;
+end
+
+-- A thin line, under headings and between the window's parts.
+local function Rule(parent, alpha)
+	local t = Piece(parent:CreateTexture(nil, "ARTWORK"));
+	t:SetVertexColor(1, 1, 1, alpha or 0.12);
+	t:SetHeight(1);
+	return t;
+end
+
+local function Button(parent, text, w, h, onClick)
+	local b = CreateFrame("Button", nil, parent);
+	b:SetWidth(w);
+	b:SetHeight(h);
+	b:SetBackdrop(FLAT);
+	b:SetBackdropColor(0.12, 0.12, 0.16, 0.95);
+	b:SetBackdropBorderColor(0.4, 0.4, 0.5, 1);
+	b.text = Label(b, text);
+	b.text:SetPoint("CENTER", b, "CENTER", 0, 0);
+	-- wide enough for its text
+	if text ~= "" and b.text.GetStringWidth then
+		b:SetWidth(max(w, (b.text:GetStringWidth() or 0) + 16));
+	end
+	b:SetScript("OnClick", onClick);
+	b:SetScript("OnEnter", function() b:SetBackdropBorderColor(1, 0.82, 0, 1); end);
+	b:SetScript("OnLeave", function()
+		if b.active then
+			b:SetBackdropBorderColor(0.75, 0.55, 1, 1);
+		else
+			b:SetBackdropBorderColor(0.4, 0.4, 0.5, 1);
+		end
+	end);
+	return b;
+end
+O.Button = Button;
+
+local function SetActive(b, on)
+	b.active = on;
+	if on then
+		b:SetBackdropColor(0.3, 0.18, 0.45, 0.95);
+		b:SetBackdropBorderColor(0.75, 0.55, 1, 1);
+	else
+		b:SetBackdropColor(0.12, 0.12, 0.16, 0.95);
+		b:SetBackdropBorderColor(0.4, 0.4, 0.5, 1);
+	end
+end
+
+-- A dark box for a part of the window.
+local function Box(parent)
+	local f = CreateFrame("Frame", nil, parent);
+	f:SetBackdrop(FLAT);
+	f:SetBackdropColor(0, 0, 0, 0.35);
+	f:SetBackdropBorderColor(0.3, 0.3, 0.38, 1);
+	return f;
+end
+
+-- Asked first, for what can't be undone (a misclick mustn't wipe a setup): `text`, a red button
+-- `yes` that does it, and Cancel; the window shaded behind it and taking no clicks meanwhile.
+local function Confirm(text, yes, onYes)
+	local c = ui.confirm;
+	if not c then
+		c = CreateFrame("Frame", "LairWatchConfirm", win);
+		c:SetAllPoints(win);
+		c:SetFrameLevel((win:GetFrameLevel() or 1) + 40);
+		c:EnableMouse(true);
+		c.shade = Piece(c:CreateTexture(nil, "BACKGROUND"));
+		c.shade:SetAllPoints(c);
+		c.shade:SetVertexColor(0, 0, 0, 0.65);
+		local box = CreateFrame("Frame", nil, c);
+		box:SetWidth(400);
+		box:SetHeight(150);
+		box:SetPoint("CENTER", c, "CENTER", 0, 30);
+		box:SetBackdrop(FLAT);
+		box:SetBackdropColor(0.07, 0.07, 0.09, 0.98);
+		box:SetBackdropBorderColor(1, 0.45, 0.3, 1);
+		c.title = Label(box, "Are you sure?", "GameFontNormalLarge");
+		c.title:SetPoint("TOP", box, "TOP", 0, -14);
+		c.text = Label(box, "");
+		c.text:SetPoint("TOPLEFT", box, "TOPLEFT", 20, -44);
+		c.text:SetPoint("RIGHT", box, "RIGHT", -20, 0);
+		c.text:SetJustifyH("CENTER");
+		c.yes = Button(box, "", 170, 24, function()
+			c:Hide();
+			if c.onYes then
+				c.onYes();
+			end
+		end);
+		c.yes:SetPoint("BOTTOMRIGHT", box, "BOTTOM", -6, 16);
+		c.yes:SetBackdropColor(0.5, 0.12, 0.08, 0.95);
+		c.no = Button(box, "Cancel", 110, 24, function() c:Hide(); end);
+		c.no:SetPoint("BOTTOMLEFT", box, "BOTTOM", 6, 16);
+		ui.confirm = c;
+	end
+	c.text:SetText(text);
+	c.yes.text:SetText(yes);
+	c.onYes = onYes;
+	c:Show();
+end
+O.Confirm = Confirm;
+
+-- ─── the colour editor, where the client has no colour picker ───────────────────────────────
+
+local editor;
+local function Editor()
+	if editor then
+		return editor;
+	end
+	local E = CreateFrame("Frame", "LairWatchColorEditor", UIParent);
+	editor = E;
+	E:SetWidth(260);
+	E:SetHeight(150);
+	E:SetFrameStrata("FULLSCREEN_DIALOG");
+	E:SetBackdrop(FLAT);
+	E:SetBackdropColor(0.07, 0.07, 0.09, 0.98);
+	E:SetBackdropBorderColor(0.75, 0.55, 1, 1);
+	E:EnableMouse(true);
+	E:SetMovable(true);
+	E:RegisterForDrag("LeftButton");
+	E:SetScript("OnDragStart", function(self) self:StartMoving(); end);
+	E:SetScript("OnDragStop", function(self) self:StopMovingOrSizing(); end);
+	E:Hide();
+	if UISpecialFrames then
+		table.insert(UISpecialFrames, "LairWatchColorEditor");
+	end
+	E.title = Label(E, "", "GameFontNormal");
+	E.title:SetPoint("TOPLEFT", E, "TOPLEFT", 12, -10);
+	E.swatch = Piece(E:CreateTexture(nil, "OVERLAY"));
+	E.swatch:SetWidth(18);
+	E.swatch:SetHeight(18);
+	E.swatch:SetPoint("TOPRIGHT", E, "TOPRIGHT", -12, -8);
+	E.steps = {};
+	local names = { "Red", "Green", "Blue" };
+	for i = 1, 3 do
+		local k = i;
+		local row = CreateFrame("Frame", nil, E);
+		row:SetWidth(236);
+		row:SetHeight(20);
+		row:SetPoint("TOPLEFT", E, "TOPLEFT", 12, -32 - (i - 1) * 24);
+		local label = Label(row, names[i]);
+		label:SetPoint("LEFT", row, "LEFT", 0, 0);
+		local value = Label(row, "");
+		value:SetPoint("LEFT", row, "LEFT", 84, 0);
+		value:SetWidth(64);
+		local function Nudge(n)
+			if IsShiftKeyDown and IsShiftKeyDown() then
+				n = n * 5;
+			end
+			local c = E.color;
+			c[k] = max(0, min(1, floor((c[k] + n * 0.05) * 20 + 0.5) / 20));
+			E.Changed();
+		end
+		local minus = Button(row, "-", 20, 18, function() Nudge(-1); end);
+		minus:SetPoint("LEFT", row, "LEFT", 58, 0);
+		local plus = Button(row, "+", 20, 18, function() Nudge(1); end);
+		plus:SetPoint("LEFT", row, "LEFT", 150, 0);
+		row:EnableMouseWheel(true);
+		row:SetScript("OnMouseWheel", function(_, delta) Nudge((delta or 0) > 0 and 1 or -1); end);
+		E.steps[i] = { value = value, minus = minus, plus = plus, Nudge = Nudge };
+	end
+	E.Changed = function()
+		local c = E.color;
+		for i = 1, 3 do
+			E.steps[i].value:SetText(Pct(c[i]));
+		end
+		E.swatch:SetVertexColor(c[1], c[2], c[3], 1);
+		if E.onChange then
+			E.onChange();
+		end
+	end;
+	E.default = Button(E, "Default", 70, 20, function()
+		local d = E.defaults;
+		if d then
+			E.color[1], E.color[2], E.color[3] = d[1], d[2], d[3];
+			E.Changed();
+		end
+	end);
+	E.default:SetPoint("BOTTOMLEFT", E, "BOTTOMLEFT", 12, 10);
+	E.done = Button(E, "Done", 70, 20, function() E:Hide(); end);
+	E.done:SetPoint("BOTTOMRIGHT", E, "BOTTOMRIGHT", -12, 10);
+	return E;
+end
+
+-- Opens a colour (its table c: r, g, b; changed in place) to edit: the client's colour picker if it
+-- has one, else LairWatch's own. `defaults`: what Default puts back.
+local function EditColor(title, c, defaults, onChange)
+	if ColorPickerFrame and ColorPickerFrame.SetColorRGB and ColorPickerFrame.GetColorRGB then
+		local before = { r = c[1], g = c[2], b = c[3] };
+		ColorPickerFrame.hasOpacity = nil;
+		ColorPickerFrame.previousValues = before;
+		ColorPickerFrame.func = function()
+			c[1], c[2], c[3] = ColorPickerFrame:GetColorRGB();
+			onChange();
+		end;
+		ColorPickerFrame.cancelFunc = function()
+			c[1], c[2], c[3] = before.r, before.g, before.b;
+			onChange();
+		end;
+		ColorPickerFrame:SetColorRGB(c[1], c[2], c[3]);
+		if ShowUIPanel then
+			ShowUIPanel(ColorPickerFrame);
+		else
+			ColorPickerFrame:Show();
+		end
+		return;
+	end
+	local E = Editor();
+	E.title:SetText(title);
+	E.color, E.defaults, E.onChange = c, defaults, onChange;
+	E:ClearAllPoints();
+	if win and win:IsShown() then
+		E:SetPoint("TOPLEFT", win, "TOPRIGHT", 4, -60);
+	else
+		E:SetPoint("CENTER", UIParent, "CENTER", 0, 0);
+	end
+	E.Changed();
+	E:Show();
+end
+O.EditColor = EditColor;
+
+-- ─── rows of settings ────────────────────────────────────────────────────────────────────────
+-- A panel keeps its rows (panel.rows), what updates them (panel.refreshers) and the texts that
+-- change on their own (panel.live).
+
+-- A row: its label on the left, the caller fills the rest. `when(def)` says whether it shows.
+local function Row(panel, label, when, h)
+	local row = CreateFrame("Frame", nil, panel);
+	row.height = h or 20;
+	row:SetHeight(row.height);
+	row.label = Label(row, label);
+	row.label:SetTextColor(0.8, 0.8, 0.85);
+	row.label:SetPoint("TOPLEFT", row, "TOPLEFT", 0, -4);
+	row.label:SetWidth(CX - 6);
+	row.label:SetJustifyH("LEFT");
+	row.when = when;
+	table.insert(panel.rows, row);
+	return row;
+end
+
+-- A heading over the rows after it, hidden when they all are.
+local function Section(panel, title)
+	local row = CreateFrame("Frame", nil, panel);
+	row.height, row.section = 26, true;
+	row:SetHeight(row.height);
+	row.text = Label(row, string.upper(title), "GameFontNormalSmall");
+	row.text:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 6);
+	local rule = Rule(row, 0.15);
+	rule:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 2);
+	rule:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", 0, 2);
+	table.insert(panel.rows, row);
+	return row;
+end
+
+-- Places a panel's rows from panel.top down, scrolled by panel.offset (its mouse wheel); a row that
+-- would reach past panel.floor (the panel's bottom bar) waits below it.
+local function Layout(panel)
+	local rows, shown = panel.rows, {};
+	for i = 1, getn(rows) do
+		shown[i] = rows[i].section or not rows[i].when or rows[i].when(selected);
+	end
+	for i = 1, getn(rows) do
+		if rows[i].section then
+			local any, j = false, i + 1;
+			while rows[j] and not rows[j].section do
+				any = any or shown[j];
+				j = j + 1;
+			end
+			shown[i] = any;
+		end
+	end
+	local top, bottom, off = panel.top, panel.floor or -100000, panel.offset or 0;
+	local y = top + off;
+	for i = 1, getn(rows) do
+		local row = rows[i];
+		if shown[i] then
+			if y <= top + 0.5 and y - row.height >= bottom then
+				row:ClearAllPoints();
+				row:SetPoint("TOPLEFT", panel, "TOPLEFT", 14, y);
+				row:SetPoint("RIGHT", panel, "RIGHT", -14, 0);
+				row:Show();
+			else
+				row:Hide();
+			end
+			y = y - row.height - 2;
+		else
+			row:Hide();
+		end
+		row.visible = shown[i];
+	end
+	panel.total = top + off - y;
+	if panel.more then
+		local most = max(0, panel.total - (top - bottom));
+		if most > 1 then
+			panel.more:SetText(off < most - 1 and "Scroll for more" or "Scroll up for more");
+			panel.more:Show();
+		else
+			panel.more:Hide();
+		end
+	end
+end
+
+-- A panel of rows that scrolls with the mouse wheel, its rows above `bottom`.
+local function Scrolls(panel, bottom, moreY)
+	panel.floor, panel.offset = bottom, 0;
+	panel.more = Label(panel, "");
+	panel.more:SetTextColor(0.5, 0.5, 0.58);
+	panel.more:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -16, moreY or 6);
+	panel.Scroll = function(delta)
+		local most = max(0, (panel.total or 0) - (panel.top - panel.floor));
+		if most <= 1 then
+			return false;
+		end
+		panel.offset = max(0, min(most, (panel.offset or 0) - (delta or 0) * 44));
+		Layout(panel);
+		return true;
+	end;
+	panel:EnableMouseWheel(true);
+	panel:SetScript("OnMouseWheel", function(_, delta) panel.Scroll(delta); end);
+end
+
+-- A page of rows (General, All telegraphs, Guardians): a box right of the tabs.
+local function Page(name)
+	local p = Box(win);
+	p:SetPoint("TOPLEFT", win, "TOPLEFT", NAV_W + 18, -TOP);
+	p:SetPoint("BOTTOMRIGHT", win, "BOTTOMRIGHT", -10, 10);
+	p.rows, p.refreshers, p.live, p.top, p.name = {}, {}, {}, -4, name;
+	p:Hide();
+	table.insert(O.panels, p);
+	return p;
+end
+
+-- A check box. `hint`: a line beside the box on what it does.
+local function Check(panel, label, when, get, set, hint, key)
+	local row = Row(panel, label, when);
+	local b = Button(row, "", 16, 16, function()
+		set(not get());
+		Done();
+	end);
+	b:SetPoint("LEFT", row, "LEFT", CX, 0);
+	if hint then
+		local text = Label(row, hint);
+		text:SetTextColor(0.55, 0.55, 0.6);
+		text:SetPoint("LEFT", b, "RIGHT", 8, 0);
+		text:SetPoint("RIGHT", row, "RIGHT", 0, 0);
+		text:SetJustifyH("LEFT");
+		row.hint = text;
+	end
+	local mark = Piece(b:CreateTexture(nil, "OVERLAY"));
+	mark:SetVertexColor(0.75, 0.55, 1, 1);
+	mark:SetWidth(8);
+	mark:SetHeight(8);
+	mark:SetPoint("CENTER", b, "CENTER", 0, 0);
+	b.mark, b.key, row.box, row.key, row.get = mark, key, b, key, get;
+	table.insert(panel.refreshers, function()
+		if get() then
+			mark:Show();
+		else
+			mark:Hide();
+		end
+	end);
+	return row;
+end
+
+-- choices: { value, label, width } each, or a function of the selected telegraph giving them.
+local function Choice(panel, label, when, choices, get, set, key)
+	local row = Row(panel, label, when);
+	local buttons = {};
+	for i = 1, 5 do
+		local index = i;
+		buttons[index] = Button(row, "", 60, 18, function()
+			set(buttons[index].value);
+			Done();
+		end);
+		buttons[index]:Hide();
+	end
+	row.buttons, row.key, row.get = buttons, key, get;
+	table.insert(panel.refreshers, function()
+		local list = choices;
+		if type(list) == "function" then
+			list = list(selected) or {};
+		end
+		row.choices = list;
+		local x = CX;
+		for i = 1, 5 do
+			local b, ch = buttons[i], list[i];
+			if ch then
+				b.value = ch[1];
+				b.text:SetText(ch[2]);
+				local w = max(ch[3] or 60, b.text.GetStringWidth and (b.text:GetStringWidth() or 0) + 16 or 0);
+				b:SetWidth(w);
+				b:ClearAllPoints();
+				b:SetPoint("LEFT", row, "LEFT", x, 0);
+				x = x + w + 4;
+				SetActive(b, get() == ch[1]);
+				b:Show();
+			else
+				b:Hide();
+			end
+		end
+	end);
+	return row;
+end
+
+-- A number with - and + (shift: five steps), the mouse wheel over the row too. A click on the
+-- number opens a box to type it in, any value from lo to hi (it takes effect as you type; Enter or a
+-- click away keeps it, Escape puts the old one back).
+local function Stepper(panel, label, when, get, set, step, lo, hi, fmt, key)
+	local row = Row(panel, label, when);
+	local value = Label(row, "");
+	local box = CreateFrame("EditBox", nil, row);
+	local function Nudge(n)
+		if box.open then
+			box.Close();
+		end
+		if IsShiftKeyDown and IsShiftKeyDown() then
+			n = n * 5;
+		end
+		local v = floor((get() + n * step) / step + 0.5) * step;
+		set(max(lo, min(hi, v)));
+		Done();
+	end
+	if box.SetAutoFocus then
+		box:SetAutoFocus(false);
+	end
+	if box.SetMaxLetters then
+		box:SetMaxLetters(10);
+	end
+	if box.SetFontObject and GameFontHighlightSmall then
+		box:SetFontObject(GameFontHighlightSmall);
+	end
+	box:SetWidth(100);
+	box:SetHeight(18);
+	box:SetPoint("LEFT", row, "LEFT", CX + 26, 0);
+	box:SetBackdrop(FLAT);
+	box:SetBackdropColor(0.05, 0.05, 0.08, 0.95);
+	box:SetBackdropBorderColor(0.75, 0.55, 1, 1);
+	if box.SetTextInsets then
+		box:SetTextInsets(5, 5, 0, 0);
+	end
+	box:Hide();
+	-- what is typed: its first number ("27.5", "27,5" and "27.5 yd" all are 27.5), or nil
+	local function Typed()
+		local text = string.gsub(box:GetText() or "", ",", ".");
+		local _, _, n = string.find(text, "(%-?[0-9]*%.?[0-9]+)");
+		n = tonumber(n);
+		return n and max(lo, min(hi, floor(n * 100 + 0.5) / 100));
+	end
+	box.Close = function(put, quiet)
+		if not box.open then
+			return;
+		end
+		box.open = false;
+		if put and selected == box.owner then
+			set(put);
+		end
+		if box.ClearFocus then
+			box:ClearFocus();
+		end
+		box:Hide();
+		value:Show();
+		if not quiet then
+			Done();
+		end
+	end;
+	box:SetScript("OnTextChanged", function()
+		local n = box.open and selected == box.owner and Typed();
+		if n then
+			set(n);
+			Done();
+		end
+	end);
+	box:SetScript("OnEnterPressed", function() box.Close(); end);
+	box:SetScript("OnEditFocusLost", function() box.Close(); end);
+	box:SetScript("OnEscapePressed", function() box.Close(box.before); end);
+	row:SetScript("OnHide", function() box.Close(nil, true); end);
+	-- the number itself is the button that opens it
+	local hit = CreateFrame("Button", nil, row);
+	hit:SetWidth(104);
+	hit:SetHeight(18);
+	hit:SetPoint("LEFT", row, "LEFT", CX + 24, 0);
+	hit:SetScript("OnEnter", function()
+		value:SetTextColor(0.85, 0.7, 1);
+		GameTooltip:SetOwner(hit, "ANCHOR_RIGHT");
+		GameTooltip:AddLine("Click to type a number", 1, 1, 1);
+		GameTooltip:Show();
+	end);
+	hit:SetScript("OnLeave", function()
+		value:SetTextColor(1, 1, 1);
+		GameTooltip:Hide();
+	end);
+	hit:SetScript("OnClick", function()
+		box.owner, box.before = selected, get();
+		box:SetText(string.format("%g", box.before));
+		box.open = true;
+		value:Hide();
+		box:Show();
+		if box.SetFocus then
+			box:SetFocus();
+		end
+		if box.HighlightText then
+			box:HighlightText();
+		end
+	end);
+	-- another telegraph picked: it closes
+	table.insert(panel.refreshers, function()
+		if box.open and selected ~= box.owner then
+			box.Close(nil, true);
+		end
+	end);
+	local minus = Button(row, "-", 20, 18, function() Nudge(-1); end);
+	minus:SetPoint("LEFT", row, "LEFT", CX, 0);
+	value:SetPoint("LEFT", row, "LEFT", CX + 24, 0);
+	value:SetWidth(104);
+	local plus = Button(row, "+", 20, 18, function() Nudge(1); end);
+	plus:SetPoint("LEFT", row, "LEFT", CX + 132, 0);
+	row:EnableMouseWheel(true);
+	row:SetScript("OnMouseWheel", function(_, delta)
+		-- a panel with more than shows scrolls; else the wheel steps the number
+		if panel.Scroll and panel.Scroll(delta) then
+			return;
+		end
+		Nudge((delta or 0) > 0 and 1 or -1);
+	end);
+	table.insert(panel.refreshers, function()
+		value:SetText(fmt(get()));
+	end);
+	row.minus, row.plus, row.box, row.value, row.key, row.get, row.lo, row.hi = minus, plus, box, value, key, get, lo, hi;
+	row.Nudge = Nudge;
+	return row;
+end
+
+-- A colour: its swatch, the presets, and Pick (the colour picker). colour(): its table (r, g, b, a),
+-- changed in place; defaults(): what Default puts back; onSet(): after a change.
+local function Color(panel, label, when, colour, defaults, onSet, key)
+	local row = Row(panel, label, when);
+	local swatch = Piece(row:CreateTexture(nil, "OVERLAY"));
+	swatch:SetWidth(18);
+	swatch:SetHeight(18);
+	swatch:SetPoint("LEFT", row, "LEFT", CX, 0);
+	local function SetRGB(r, g, b)
+		local c = colour();
+		c[1], c[2], c[3] = r, g, b;
+		if onSet then
+			onSet();
+		end
+		Done();
+	end
+	local x = CX + 26;
+	for i = 1, getn(PRESETS) do
+		local pc = PRESETS[i];
+		local b = CreateFrame("Button", nil, row);
+		b:SetWidth(14);
+		b:SetHeight(14);
+		b:SetPoint("LEFT", row, "LEFT", x, 0);
+		local t = Piece(b:CreateTexture(nil, "OVERLAY"));
+		t:SetVertexColor(pc[1], pc[2], pc[3], 1);
+		t:SetAllPoints(b);
+		b:SetScript("OnClick", function() SetRGB(pc[1], pc[2], pc[3]); end);
+		x = x + 17;
+	end
+	local pick = Button(row, "Pick", 40, 18, function()
+		EditColor(label, colour(), defaults and defaults(), function()
+			if onSet then
+				onSet();
+			end
+			Done();
+		end);
+	end);
+	pick:SetPoint("LEFT", row, "LEFT", x + 4, 0);
+	row.pick, row.key, row.colour, row.SetRGB = pick, key, colour, SetRGB;
+	table.insert(panel.refreshers, function()
+		local c = colour();
+		swatch:SetVertexColor(c[1], c[2], c[3], 1);
+	end);
+	return row;
+end
+
+-- A text that keeps itself up to date (`get` four times a second), `h` tall for more lines.
+-- (`note`: in a check box's hint grey)
+local function Text(panel, label, when, get, h, note)
+	local row = Row(panel, label, when, h);
+	local text = Label(row, "");
+	text:SetPoint("TOPLEFT", row, "TOPLEFT", CX, -4);
+	text:SetPoint("RIGHT", row, "RIGHT", 0, 0);
+	text:SetJustifyH("LEFT");
+	if text.SetJustifyV then
+		text:SetJustifyV("TOP");
+	end
+	if note then
+		text:SetTextColor(0.55, 0.55, 0.6);
+	end
+	if h then
+		text:SetHeight(h - 4);
+	end
+	row.text = text;
+	local function Put() text:SetText(get()); end
+	table.insert(panel.live, Put);
+	table.insert(panel.refreshers, Put);
+	return row;
+end
+
+-- A row of buttons that act (rather than show a setting): { text, onClick } each.
+local function Actions(panel, label, when, list)
+	local row = Row(panel, label, when);
+	local x = CX;
+	row.buttons = {};
+	for i = 1, getn(list) do
+		local act = list[i];
+		local w = max(40, string.len(act[1]) * 6.5 + 18);
+		local b = Button(row, act[1], w, 18, act[2]);
+		b:SetPoint("LEFT", row, "LEFT", x, 0);
+		x = x + max(w, b:GetWidth() or 0) + 4;
+		row.buttons[i] = b;
+	end
+	return row;
+end
+
+O.Row, O.Section, O.Check, O.Choice, O.Stepper, O.Color, O.Text, O.Actions, O.Layout =
+	Row, Section, Check, Choice, Stepper, Color, Text, Actions, Layout;
+
+-- Rows for LairWatch's own settings (LairWatchDB.cfg): the key's getter and setter.
+local function CGet(key) return function() return Cfg()[key]; end; end
+local function CSet(key) return function(v) Cfg()[key] = v; end; end
+local function CCheck(panel, label, key, hint, when)
+	return Check(panel, label, when, CGet(key), CSet(key), hint, key);
+end
+local function CStep(panel, label, key, step, lo, hi, fmt, when)
+	return Stepper(panel, label, when, CGet(key), CSet(key), step, lo, hi, fmt, key);
+end
+local function CChoice(panel, label, key, choices, when)
+	return Choice(panel, label, when, choices, CGet(key), CSet(key), key);
+end
+-- one of LairWatch's colours (LW.COLOR, the saved tables): a swatch row, listed for the tests
+local function CColor(panel, label, key)
+	local row = Color(panel, label, nil, function() return LW.COLOR[key]; end, function() return LW.COLOR_DEFAULTS[key]; end, nil, key);
+	table.insert(O.swatches, row);
+	return row;
+end
+
+-- ─── the telegraphs: what each page lists ────────────────────────────────────────────────────
+
+local function Kind(def)
+	return def.group or "Spells";
+end
+
+local function PageDefs(p)
+	local out = {};
+	local t = TL();
+	if not t then
+		return out;
+	end
+	for i = 1, getn(t.defs) do
+		if t.defs[i].class == p then
+			table.insert(out, t.defs[i]);
+		end
+	end
+	return out;
+end
+O.PageDefs = PageDefs;
+
+local function Has(def)
+	local t = TL();
+	if not t then
+		return false;
+	end
+	for i = 1, getn(t.owned) do
+		if t.owned[i] == def then
+			return true;
+		end
+	end
+	return false;
+end
+
+-- Whether your hero has what a telegraph needs right now, and if not, why: its dot in the list is
+-- green or amber by it.
+local function Readiness(def)
+	local myClass = HeroClass();
+	if def.class ~= myClass then
+		return false, string.format("You're playing %s.", myClass and CLASS_NAMES[myClass] or "another class");
+	end
+	if Has(def) then
+		return true;
+	end
+	local own = def.own or {};
+	if def.group == "Spells" then
+		return false, "Not in your spells this run.";
+	elseif own.talent then
+		return false, string.format("Your hero needs the %s talent.", def.name);
+	elseif own.set then
+		return false, "Your hero needs the set's 6 pieces on.";
+	elseif own.legend then
+		return false, string.format("Your hero needs %s.", own.lname or "the jewelry");
+	end
+	return false, "Your hero doesn't have it now.";
+end
+
+local function Round(d) return d.shape == "circle" or d.shape == "cone"; end
+local function Many(d) return d.shape == "ground" or d.shape == "burst"; end
+
+-- ─── the tabs down the left side ─────────────────────────────────────────────────────────────
+
+local function Tab(id, icon, text)
+	local b = CreateFrame("Button", nil, ui.nav);
+	b:SetWidth(NAV_W - 12);
+	b:SetHeight(26);
+	b:SetBackdrop(FLAT);
+	b.icon = b:CreateTexture(nil, "ARTWORK");
+	b.icon:SetTexture(icon);
+	b.icon:SetWidth(20);
+	b.icon:SetHeight(20);
+	b.icon:SetPoint("LEFT", b, "LEFT", 7, 0);
+	b.text = Label(b, text, "GameFontHighlight");
+	b.text:SetPoint("LEFT", b, "LEFT", 33, 0);
+	b.tag = Label(b, "");
+	b.tag:SetTextColor(0.55, 0.55, 0.6);
+	b.tag:SetPoint("RIGHT", b, "RIGHT", -8, 0);
+	-- the chosen tab's mark, joining it to its page
+	b.bar = Piece(b:CreateTexture(nil, "OVERLAY"));
+	b.bar:SetVertexColor(0.75, 0.55, 1, 1);
+	b.bar:SetWidth(3);
+	b.bar:SetPoint("TOPLEFT", b, "TOPLEFT", 2, -3);
+	b.bar:SetPoint("BOTTOMLEFT", b, "BOTTOMLEFT", 2, 3);
+	b.page = id;
+	b:SetScript("OnClick", function() ShowPage(id); end);
+	b:SetScript("OnEnter", function()
+		if page ~= id then
+			b:SetBackdropColor(1, 1, 1, 0.08);
+		end
+	end);
+	b:SetScript("OnLeave", function()
+		if page ~= id then
+			b:SetBackdropColor(0, 0, 0, 0);
+		end
+	end);
+	table.insert(ui.tabs, b);
+	return b;
+end
+
+-- Your class first, then the others in the game's order.
+local function ClassOrder()
+	local myClass = HeroClass();
+	local list = {};
+	if myClass and CLASS_NAMES[myClass] then
+		table.insert(list, myClass);
+	end
+	for i = 1, getn(CLASSES) do
+		if CLASSES[i] ~= myClass then
+			table.insert(list, CLASSES[i]);
+		end
+	end
+	return list;
+end
+O.ClassOrder = ClassOrder;
+
+local function ClassIcon(class)
+	local defs = PageDefs(class);
+	if (class == "MONK" or class == "DEMONHUNTER") and GetSpellTexture then
+		for i = 1, getn(defs) do
+			if defs[i].sid then
+				local ok, tex = pcall(GetSpellTexture, defs[i].sid);
+				if ok and type(tex) == "string" and tex ~= "" then
+					return tex;
+				end
+			end
+		end
+	end
+	return CLASS_ICONS[class] or ICONS.class;
+end
+
+local function BuildNav()
+	ui.nav = Box(win);
+	ui.nav:SetWidth(NAV_W);
+	ui.nav:SetPoint("TOPLEFT", win, "TOPLEFT", 10, -52);
+	ui.nav:SetPoint("BOTTOMLEFT", win, "BOTTOMLEFT", 10, 10);
+	ui.tabs = {};
+	Tab("general", ICONS.general, "General");
+	Tab("all", ICONS.all, "All telegraphs");
+	Tab("guardians", ICONS.guardians, "Guardians");
+	Tab("sounds", ICONS.sounds, "Sounds");
+	Tab("icons", ICONS.icons, "Icons");
+	ui.classHead = Label(ui.nav, "CLASSES", "GameFontNormalSmall");
+	for i = 1, getn(CLASSES) do
+		local class = CLASSES[i];
+		local b = Tab(class, ClassIcon(class), CLASS_NAMES[class]);
+		local c = ClassColor(class);
+		b.text:SetTextColor(c[1], c[2], c[3]);
+	end
+	local v = Label(ui.nav, "");
+	v:SetTextColor(0.45, 0.45, 0.5);
+	v:SetPoint("BOTTOM", ui.nav, "BOTTOM", 0, 8);
+	-- the tabs in order, the chosen one marked; your class tagged "you"
+	table.insert(refreshers, function()
+		local myClass = HeroClass();
+		local byPage = {};
+		for i = 1, getn(ui.tabs) do
+			local b = ui.tabs[i];
+			byPage[b.page] = b;
+			if b.page == page then
+				b:SetBackdropColor(0.75, 0.55, 1, 0.18);
+				b:SetBackdropBorderColor(0.75, 0.55, 1, 0.6);
+				b.bar:Show();
+			else
+				b:SetBackdropColor(0, 0, 0, 0);
+				b:SetBackdropBorderColor(0, 0, 0, 0);
+				b.bar:Hide();
+			end
+			b.tag:SetText(b.page == myClass and "you" or "");
+		end
+		v:SetText("Version " .. (LW.VERSION or "?"));
+		byPage.general:ClearAllPoints();
+		byPage.general:SetPoint("TOPLEFT", ui.nav, "TOPLEFT", 6, -6);
+		byPage.all:ClearAllPoints();
+		byPage.all:SetPoint("TOPLEFT", ui.nav, "TOPLEFT", 6, -36);
+		byPage.guardians:ClearAllPoints();
+		byPage.guardians:SetPoint("TOPLEFT", ui.nav, "TOPLEFT", 6, -66);
+		byPage.sounds:ClearAllPoints();
+		byPage.sounds:SetPoint("TOPLEFT", ui.nav, "TOPLEFT", 6, -96);
+		byPage.icons:ClearAllPoints();
+		byPage.icons:SetPoint("TOPLEFT", ui.nav, "TOPLEFT", 6, -126);
+		ui.classHead:ClearAllPoints();
+		ui.classHead:SetPoint("TOPLEFT", ui.nav, "TOPLEFT", 12, -160);
+		local y = -174;
+		local classes = ClassOrder();
+		for i = 1, getn(classes) do
+			local b = byPage[classes[i]];
+			b:ClearAllPoints();
+			b:SetPoint("TOPLEFT", ui.nav, "TOPLEFT", 6, y);
+			y = y - 28;
+		end
+	end);
+end
+
+-- ─── a class's page: its heading, its list, the chosen telegraph's settings ──────────────────
+
+local function Select(def)
+	local db = LW.Settings and select(2, LW.Settings());
+	if selected ~= def then
+		ui.panel.offset = 0;
+	end
+	selected = def;
+	if db then
+		db.ui = db.ui or {};
+		db.ui.sel = db.ui.sel or {};
+		db.ui.sel[page] = def and def.id;
+	end
+	if def then
+		Layout(ui.panel);
+	end
+	Refresh();
+end
+O.Select = Select;
+
+local function Heading()
+	local h = CreateFrame("Frame", nil, ui.list);
+	h.height = 18;
+	h:SetHeight(h.height);
+	h:SetWidth(LIST_W - 16);
+	h.text = Label(h, "", "GameFontNormalSmall");
+	h.text:SetPoint("BOTTOMLEFT", h, "BOTTOMLEFT", 4, 3);
+	return h;
+end
+
+-- A telegraph in the list: its colour, its name, and a dot to turn it on or off (red off; green
+-- on, and your hero has it now; amber on, waiting for your hero to have it).
+local function Entry()
+	local e = CreateFrame("Button", nil, ui.list);
+	e.height = 22;
+	e:SetHeight(20);
+	e:SetWidth(LIST_W - 16);
+	e:SetBackdrop(FLAT);
+	e.chip = Piece(e:CreateTexture(nil, "OVERLAY"));
+	e.chip:SetWidth(3);
+	e.chip:SetHeight(12);
+	e.chip:SetPoint("LEFT", e, "LEFT", 5, 0);
+	e.text = Label(e, "");
+	e.text:SetPoint("LEFT", e, "LEFT", 14, 0);
+	e.text:SetWidth(LIST_W - 56);
+	e.text:SetJustifyH("LEFT");
+	e:SetScript("OnClick", function() if e.def then Select(e.def); end end);
+	e:SetScript("OnEnter", function() e:SetBackdropBorderColor(1, 0.82, 0, 1); end);
+	e:SetScript("OnLeave", function() SetActive(e, e.def == selected); end);
+	e.dot = CreateFrame("Button", nil, e);
+	e.dot:SetWidth(16);
+	e.dot:SetHeight(16);
+	e.dot:SetPoint("RIGHT", e, "RIGHT", -4, 0);
+	e.dot.mark = e.dot:CreateTexture(nil, "OVERLAY");
+	e.dot.mark:SetTexture(ROUND);
+	e.dot.mark:SetWidth(9);
+	e.dot.mark:SetHeight(9);
+	e.dot.mark:SetPoint("CENTER", e.dot, "CENTER", 0, 0);
+	e.dot:SetScript("OnClick", function()
+		if not e.def then
+			return;
+		end
+		local s = TL().Settings(e.def);
+		s.enabled = not s.enabled;
+		s.hand = s.hand or {};
+		s.hand.enabled = true;
+		Refresh();
+	end);
+	e.dot:SetScript("OnEnter", function()
+		if not e.def then
+			return;
+		end
+		GameTooltip:SetOwner(e.dot, "ANCHOR_RIGHT");
+		local ready, why = Readiness(e.def);
+		if not TL().Settings(e.def).enabled then
+			GameTooltip:AddLine("Off", 1, 0.35, 0.35);
+			GameTooltip:AddLine("Click to turn it on.", 0.8, 0.8, 0.8);
+		elseif ready then
+			GameTooltip:AddLine("On, and your hero has it", 0.4, 1, 0.5);
+			GameTooltip:AddLine("Click to turn it off.", 0.8, 0.8, 0.8);
+		else
+			GameTooltip:AddLine("On, waiting", 1, 0.72, 0.2);
+			GameTooltip:AddLine(why, 1, 1, 1);
+			GameTooltip:AddLine("It shows once your hero has it. Click to turn it off.", 0.8, 0.8, 0.8);
+		end
+		GameTooltip:Show();
+	end);
+	e.dot:SetScript("OnLeave", function() GameTooltip:Hide(); end);
+	return e;
+end
+
+-- The list's rows from the top, scrolled by ui.offset; those outside it hidden.
+local function LayoutList()
+	local y = -6 + ui.offset;
+	local total = 0;
+	for i = 1, getn(ui.items) do
+		total = total + ui.items[i].height;
+	end
+	ui.listH = total;
+	local room = BODY_H - 8;
+	if total + 6 > room then
+		room = room - 14;
+	end
+	ui.listRoom = room;
+	for i = 1, getn(ui.items) do
+		local item = ui.items[i];
+		if y <= -5 and y - item.height >= -room then
+			item:ClearAllPoints();
+			item:SetPoint("TOPLEFT", ui.list, "TOPLEFT", 8, y);
+			item:Show();
+		else
+			item:Hide();
+		end
+		y = y - item.height;
+	end
+	local most = total + 6 - room;
+	if most > 1 then
+		ui.listMore:SetText(ui.offset < most - 1 and "Scroll for more" or "Scroll up for more");
+		ui.listMore:Show();
+	else
+		ui.listMore:Hide();
+	end
+end
+
+-- Fills the list with the page's telegraphs, under their kinds' headings.
+local function Populate()
+	local defs = PageDefs(page);
+	local nE, nH = 0, 0;
+	ui.items = {};
+	for k = 1, getn(KINDS) do
+		local first = true;
+		for i = 1, getn(defs) do
+			if Kind(defs[i]) == KINDS[k] then
+				if first then
+					nH = nH + 1;
+					ui.heads[nH] = ui.heads[nH] or Heading();
+					ui.heads[nH].text:SetText(string.upper(KINDS[k]));
+					table.insert(ui.items, ui.heads[nH]);
+					first = false;
+				end
+				nE = nE + 1;
+				ui.entries[nE] = ui.entries[nE] or Entry();
+				ui.entries[nE].def = defs[i];
+				ui.entries[nE].text:SetText(defs[i].name);
+				table.insert(ui.items, ui.entries[nE]);
+			end
+		end
+	end
+	for i = nE + 1, getn(ui.entries) do
+		ui.entries[i].def = nil;
+		ui.entries[i]:Hide();
+	end
+	for i = nH + 1, getn(ui.heads) do
+		ui.heads[i]:Hide();
+	end
+	ui.offset = 0;
+	LayoutList();
+end
+
+local function BuildList()
+	ui.list = Box(win);
+	ui.list:SetWidth(LIST_W);
+	ui.list:SetPoint("TOPLEFT", win, "TOPLEFT", NAV_W + 18, -TOP);
+	ui.list:SetPoint("BOTTOMLEFT", win, "BOTTOMLEFT", NAV_W + 18, 10);
+	ui.entries, ui.heads, ui.items, ui.offset = {}, {}, {}, 0;
+	ui.listMore = Label(ui.list, "");
+	ui.listMore:SetTextColor(0.5, 0.5, 0.58);
+	ui.listMore:SetPoint("BOTTOMRIGHT", ui.list, "BOTTOMRIGHT", -10, 6);
+	ui.list:EnableMouseWheel(true);
+	ui.list:SetScript("OnMouseWheel", function(_, delta)
+		local most = max(0, (ui.listH or 0) + 6 - (ui.listRoom or (BODY_H - 8)));
+		ui.offset = max(0, min(most, ui.offset - (delta or 0) * 22));
+		LayoutList();
+	end);
+	-- (repainted four times a second too, as what your hero has changes)
+	ui.paint = function()
+		for i = 1, getn(ui.entries) do
+			local e = ui.entries[i];
+			if e.def then
+				local s = TL().Settings(e.def);
+				SetActive(e, e.def == selected);
+				e.chip:SetVertexColor(s.line[1], s.line[2], s.line[3], 1);
+				if s.enabled then
+					e.text:SetTextColor(1, 1, 1);
+				else
+					e.text:SetTextColor(0.55, 0.55, 0.6);
+				end
+				if not s.enabled then
+					e.dot.mark:SetVertexColor(0.9, 0.25, 0.25, 1);
+				elseif Readiness(e.def) then
+					e.dot.mark:SetVertexColor(0.4, 1, 0.5, 1);
+				else
+					e.dot.mark:SetVertexColor(1, 0.72, 0.2, 1);
+				end
+			end
+		end
+	end;
+	table.insert(refreshers, function()
+		if ui.list:IsShown() then
+			ui.paint();
+		end
+	end);
+end
+
+-- The selected telegraph's size, and where it comes from, for the lines under its name.
+local function StatusLines()
+	local d = selected;
+	local t = TL();
+	local myClass = HeroClass();
+	if d.class ~= myClass then
+		return string.format("Shown when you play %s. You're playing %s.", CLASS_NAMES[d.class] or d.class,
+			myClass and CLASS_NAMES[myClass] or "another class"), "", true;
+	end
+	local st = t.Settings(d);
+	local R = t.SizeOf(d, st);
+	local from = (tonumber(st.length) or 0) > 0 and "your own size"
+		or ((d.grown or 1) > 1.001 and string.format("its own, x%.2f from your talents, sets and jewelry", d.grown) or "its own");
+	local size;
+	if d.shape == "cone" then
+		size = string.format("Size: %.1f yd long, %d degrees wide (%s)", R, st.angle or 90, from);
+	else
+		size = string.format("Size: %.1f yd radius (%s)", R, from);
+	end
+	local source;
+	local c = d.spell and t.cds and t.cds[d.spell];
+	if d.group == "Spells" and c and Has(d) then
+		source = string.format("In your spells: cooldown %.1f of %.1f sec", c.left or 0, c.max or 0);
+	elseif Has(d) then
+		source = "Your hero has it";
+	else
+		local _, why = Readiness(d);
+		source = why;
+	end
+	return size, source, false;
+end
+
+local function ModeChoices(d)
+	if Round(d) then
+		return { { "cast", "Briefly on cast", 110 }, { "cooldown", "Always", 60 } };
+	end
+	return {};
+end
+
+-- ─── changes to many telegraphs at once (the All telegraphs page, "Copy look to") ────────────
+-- Each is written into every telegraph it reaches, so afterwards any one of them can be set
+-- differently on its own page; and a setting changed on a telegraph's own page (marked set by hand)
+-- is left alone while the All page says to keep those.
+
+-- The telegraphs a change reaches: your class's ("mine"), every class's ("all"), or one page's.
+local function Reach(scope)
+	local out = {};
+	local t = TL();
+	local myClass = HeroClass();
+	for i = 1, getn(t.defs) do
+		local d = t.defs[i];
+		if scope == "all" or (scope == "mine" and d.class == myClass) or d.class == scope then
+			table.insert(out, d);
+		end
+	end
+	return out;
+end
+O.Reach = Reach;
+
+local function BulkDB()
+	local sv = TeleSaved();
+	sv.ui = type(sv.ui) == "table" and sv.ui or {};
+	sv.ui.bulk = type(sv.ui.bulk) == "table" and sv.ui.bulk or {};
+	return sv.ui;
+end
+
+-- Whether a setting of a telegraph was set by hand and is to be kept.
+local function Kept(s, key)
+	return BulkDB().bulkLeave ~= false and type(rawget(s, "hand")) == "table" and s.hand[key] == true;
+end
+
+local function Said(text)
+	ui.said, ui.saidAt = text, GetTime();
+end
+
+-- Puts fn(def, settings) to every telegraph in `defs` (fn returns false where it doesn't apply),
+-- leaving those whose `key` was set by hand; says what it did.
+local function Bulk(defs, key, fn)
+	local n, kept = 0, 0;
+	for i = 1, getn(defs) do
+		local s = TL().Settings(defs[i]);
+		if Kept(s, key) then
+			kept = kept + 1;
+		elseif fn(defs[i], s) ~= false then
+			n = n + 1;
+		end
+	end
+	Said(string.format("Changed %d telegraphs.", n) .. (kept > 0 and string.format(" Kept %d you set by hand.", kept) or ""));
+	Refresh();
+end
+O.Bulk = Bulk;
+
+-- The selected telegraph's look onto every telegraph on this page ("page") or every class ("all"),
+-- key by key: one set by hand there is kept (while the All page says so).
+local function CopyLook(scope)
+	local t = TL();
+	local from = t.Settings(selected);
+	local defs = Reach(scope == "page" and page or "all");
+	local n = 0;
+	for i = 1, getn(defs) do
+		if defs[i] ~= selected then
+			local s = t.Settings(defs[i]);
+			for k = 1, getn(t.LOOK) do
+				local key = t.LOOK[k];
+				local v = from[key];
+				if type(v) == "table" then
+					-- a colour: its hue and its opacity are kept apart
+					local c = t.Color(defs[i], key);
+					if not Kept(s, key) then
+						c[1], c[2], c[3] = v[1], v[2], v[3];
+					end
+					if not Kept(s, key .. "A") then
+						c[4] = v[4];
+					end
+				elseif not Kept(s, key) then
+					s[key] = v;
+				end
+			end
+			n = n + 1;
+		end
+	end
+	Said(string.format("Copied this look to %d telegraphs.", n));
+	Refresh();
+end
+O.CopyLook = CopyLook;
+
+-- ─── the chosen telegraph's settings ─────────────────────────────────────────────────────────
+
+local function SettingRows(panel)
+	local function S() return TL().Settings(selected); end
+	local function Mark(key)
+		local s = S();
+		s.hand = s.hand or {};
+		s.hand[key] = true;
+	end
+	local function Get(key) return function() return S()[key]; end; end
+	local function Put(key) return function(v) S()[key] = v; Mark(key); end; end
+	local function Progress(d) return (Round(d) and S().mode == "cooldown") or d.shape == "ground"; end
+	local function Col(key) return function() return TL().Color(selected, key); end; end
+	local function Def(key) return function() return TL().Defaults(selected)[key]; end; end
+
+	Section(panel, "Behaviour");
+	Choice(panel, "When", Round, ModeChoices, Get("mode"), Put("mode"), "mode");
+	Stepper(panel, "Flash length", function(d) return (Round(d) and S().mode == "cast") or d.shape == "burst"; end,
+		Get("flash"), Put("flash"), 0.1, 0.1, 5, Sec, "flash");
+	-- fewer at once (a pack dying together, many spots), for a calmer screen or a slower computer
+	Stepper(panel, "Most at once", Many, Get("most"), Put("most"), 1, 0, 40,
+		function(v) return v <= 0 and "no limit" or string.format("%d rings", v); end, "most");
+	-- the time it shows, each on its own: a cooldown filling in, a spot's time running out, and a ring
+	-- that moves with you up for good
+	Check(panel, "Cooldown fill", function(d) return Round(d) and S().mode == "cooldown"; end,
+		Get("cdFill"), Put("cdFill"), "Fills as the cooldown runs", "cdFill");
+	Check(panel, "Duration fill", function(d) return d.shape == "ground"; end, Get("durFill"), Put("durFill"),
+		"Fills as its time runs out", "durFill");
+	Check(panel, "Uptime look", function(d) return d.shape == "ground" and d.follows ~= nil; end, Get("uptime"), Put("uptime"),
+		"A steady ring with a slow breath while it never runs out", "uptime");
+
+	-- each part on its own: off is gone entirely
+	Section(panel, "Parts");
+	Check(panel, "Outline", nil, Get("lineOn"), Put("lineOn"), "The ring's edge", "lineOn");
+	Check(panel, "Glow", nil, Get("glow"), Put("glow"), "Soft light along the edge", "glow");
+	Check(panel, "Fill", nil, Get("fillOn"), Put("fillOn"), "The area itself, and what fills it in", "fillOn");
+	Check(panel, "Background area", Progress, Get("areaOn"), Put("areaOn"), "The faint area still to fill", "areaOn");
+	Check(panel, "Front line", Progress, Get("frontOn"), Put("frontOn"), "The bright line the fill has reached", "frontOn");
+	Check(panel, "Cast pulse", function(d) return Round(d) or d.follows ~= nil; end, Get("pulseOn"), Put("pulseOn"),
+		"The flash and shockwave of a cast", "pulseOn");
+
+	Section(panel, "Size");
+	Stepper(panel, "Size override", nil, Get("length"), Put("length"), 0.5, 0, 100,
+		function(v) return v <= 0 and "off (automatic)" or Yd(v); end, "length");
+	Stepper(panel, "Cone width", function(d) return d.shape == "cone"; end, Get("angle"), Put("angle"), 5, 20, 180,
+		function(v) return string.format("%d degrees", v); end, "angle");
+
+	Section(panel, "Look");
+	Color(panel, "Outline colour", nil, Col("line"), Def("line"), function() Mark("line"); end, "line");
+	Stepper(panel, "Outline opacity", nil, function() return S().line[4] or 1; end,
+		function(v) TL().Color(selected, "line")[4] = v; Mark("lineA"); end, 0.05, 0, 1, Pct, "lineA");
+	Stepper(panel, "Outline width", nil, Get("width"), Put("width"), 0.5, 1, 12, Px, "width");
+	Color(panel, "Fill colour", nil, Col("fill"), Def("fill"), function() Mark("fill"); end, "fill");
+	Stepper(panel, "Fill opacity", nil, function() return S().fill[4] or 1; end,
+		function(v) TL().Color(selected, "fill")[4] = v; Mark("fillA"); end, 0.05, 0, 1, Pct, "fillA");
+	Stepper(panel, "Fill detail", nil, Get("strip"), Put("strip"), 1, 1, 8,
+		function(v) return string.format("%g px strips", v); end, "strip");
+	-- the mode changes which rows show
+	table.insert(panel.refreshers, function() Layout(panel); end);
+end
+
+local function BuildPanel()
+	local panel = Box(win);
+	ui.panel = panel;
+	panel:SetPoint("TOPLEFT", ui.list, "TOPRIGHT", 8, 0);
+	panel:SetPoint("BOTTOMRIGHT", win, "BOTTOMRIGHT", -10, 10);
+	panel.rows, panel.refreshers, panel.live, panel.top = {}, {}, {}, -96;
+	panel:Hide();
+
+	-- its name, on/off, what it is and how it stands
+	ui.name = Label(panel, "", "GameFontNormalLarge");
+	ui.name:SetPoint("TOPLEFT", panel, "TOPLEFT", 14, -12);
+	ui.onoff = Button(panel, "", 64, 20, function()
+		local s = TL().Settings(selected);
+		s.enabled = not s.enabled;
+		s.hand = s.hand or {};
+		s.hand.enabled = true;
+		Refresh();
+	end);
+	ui.onoff:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -12, -10);
+	ui.desc = Label(panel, "");
+	ui.desc:SetTextColor(0.75, 0.75, 0.8);
+	ui.desc:SetPoint("TOPLEFT", panel, "TOPLEFT", 14, -36);
+	ui.desc:SetPoint("RIGHT", panel, "RIGHT", -14, 0);
+	ui.desc:SetJustifyH("LEFT");
+	ui.desc:SetHeight(26);
+	if ui.desc.SetJustifyV then
+		ui.desc:SetJustifyV("TOP");
+	end
+	ui.status1 = Label(panel, "");
+	ui.status1:SetPoint("TOPLEFT", panel, "TOPLEFT", 14, -64);
+	ui.status2 = Label(panel, "");
+	ui.status2:SetPoint("TOPLEFT", panel, "TOPLEFT", 14, -78);
+	table.insert(panel.refreshers, function()
+		local s = TL().Settings(selected);
+		ui.name:SetText(selected.name);
+		ui.desc:SetText(selected.text or "");
+		ui.onoff.text:SetText(s.enabled and "On" or "Off");
+		if s.enabled then
+			ui.onoff:SetBackdropColor(0.12, 0.4, 0.18, 0.95);
+			ui.onoff:SetBackdropBorderColor(0.35, 0.9, 0.45, 1);
+		else
+			SetActive(ui.onoff, false);
+		end
+	end);
+	local function Status()
+		local a, b, warn = StatusLines();
+		ui.status1:SetText(a);
+		ui.status2:SetText(b);
+		if warn then
+			ui.status1:SetTextColor(1, 0.6, 0.2);
+			ui.status2:SetTextColor(1, 0.6, 0.2);
+		else
+			ui.status1:SetTextColor(0.55, 0.8, 1);
+			ui.status2:SetTextColor(0.55, 0.8, 1);
+		end
+	end
+	table.insert(panel.live, Status);
+	table.insert(panel.refreshers, Status);
+
+	SettingRows(panel);
+	Scrolls(panel, -(H - TOP - 10 - 42), 38);
+
+	-- Test hides this window while it plays, as the window sits over your hero.
+	local reopenAt;
+	local reopener = CreateFrame("Frame");
+	reopener:SetScript("OnUpdate", function()
+		if reopenAt and GetTime() >= reopenAt then
+			reopenAt = nil;
+			win:Show();
+		end
+	end);
+	ui.test = Button(panel, "Test", 60, 22, function()
+		TL().Test(selected);
+		reopenAt = GetTime() + 3.2;
+		win:Hide();
+	end);
+	ui.test:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 12, 10);
+	ui.reset = Button(panel, "Reset", 60, 22, function()
+		TL().Reset(selected);
+		Refresh();
+	end);
+	ui.reset:SetPoint("LEFT", ui.test, "RIGHT", 6, 0);
+	-- this one's look onto others: a small menu above the button
+	local menu = CreateFrame("Frame", nil, panel);
+	menu:SetBackdrop(FLAT);
+	menu:SetBackdropColor(0.08, 0.08, 0.11, 0.98);
+	menu:SetBackdropBorderColor(0.75, 0.55, 1, 1);
+	menu:SetWidth(232);
+	menu:SetHeight(82);
+	menu:SetFrameLevel((panel:GetFrameLevel() or 0) + 20);
+	menu:EnableMouse(true);
+	menu:Hide();
+	ui.copy = Button(panel, "Copy look to...", 120, 22, function()
+		if menu:IsShown() then
+			menu:Hide();
+		else
+			menu:Show();
+		end
+	end);
+	ui.copy:SetPoint("LEFT", ui.reset, "RIGHT", 6, 0);
+	menu:SetPoint("BOTTOMLEFT", ui.copy, "TOPLEFT", 0, 4);
+	local note = Label(menu, "Colours, width and parts:");
+	note:SetTextColor(0.7, 0.7, 0.75);
+	note:SetPoint("TOPLEFT", menu, "TOPLEFT", 10, -8);
+	ui.toPage = Button(menu, "Every telegraph on this page", 212, 20, function() menu:Hide(); CopyLook("page"); end);
+	ui.toPage:SetPoint("TOPLEFT", menu, "TOPLEFT", 10, -26);
+	ui.toAll = Button(menu, "Every telegraph, every class", 212, 20, function() menu:Hide(); CopyLook("all"); end);
+	ui.toAll:SetPoint("TOPLEFT", ui.toPage, "BOTTOMLEFT", 0, -4);
+	-- what a copy did, for a few seconds
+	local said = Label(panel, "");
+	said:SetTextColor(0.4, 1, 0.5);
+	said:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 14, 38);
+	table.insert(panel.live, function()
+		said:SetText((ui.said and ui.saidAt and GetTime() - ui.saidAt < 5) and ui.said or "");
+	end);
+end
+
+-- ─── the General page ────────────────────────────────────────────────────────────────────────
+
+-- Every setting back as it came (the colours, the telegraphs and where things sit too).
+local function ResetEverything()
+	local cfg, db = LW.Settings();
+	if not cfg then
+		return;
+	end
+	for k, v in pairs(LW.DEFAULTS) do
+		cfg[k] = v;
+	end
+	for k, d in pairs(LW.COLOR_DEFAULTS) do
+		local c = LW.COLOR[k];
+		c[1], c[2], c[3] = d[1], d[2], d[3];
+	end
+	db.panelPos, db.pointerPos, db.timerPos, db.portalPos, db.chestPos = nil, nil, nil, nil, nil;
+	db.icons = nil;
+	if LW.chests then
+		LW.chests.Place();
+	end
+	if LW.icons then
+		LW.icons.Test(false);
+		LW.icons.Load();
+	end
+	if LW.portals then
+		LW.portals.Place();
+	end
+	if TL() then
+		TL().ResetAll();
+	end
+	if LW.Sounds then
+		db.sounds = nil;
+		LW.Sounds.Refresh();
+	end
+	if LW.PlacePanel then
+		LW.PlacePanel();
+	end
+	if LW.PlacePointer then
+		LW.PlacePointer();
+	end
+	if LW.PlaceTimer then
+		LW.PlaceTimer();
+	end
+	LW.Print("every setting is back to its defaults.");
+end
+O.ResetEverything = ResetEverything;
+
+-- What the drawing costs, from LairWatch's own timing (Draw.lua), since the last look.
+local lastT = {};
+local function Cost()
+	local t = LW.draw and LW.draw.timing;
+	if not t then
+		return "not measured";
+	end
+	local n = t.n - (lastT.n or 0);
+	if not lastT.n or n <= 0 or n > 100000 then
+		lastT.n, lastT.sum, lastT.calls, lastT.pieces = t.n, t.sum, t.calls or 0, t.pieces or 0;
+		return lastT.text or "nothing drawn yet";
+	end
+	lastT.text = string.format("%.2f ms a frame, %.0f client calls, %.0f pieces on screen",
+		(t.sum - lastT.sum) / n, ((t.calls or 0) - lastT.calls) / n, ((t.pieces or 0) - lastT.pieces) / n);
+	lastT.n, lastT.sum, lastT.calls, lastT.pieces = t.n, t.sum, t.calls or 0, t.pieces or 0;
+	return lastT.text;
+end
+
+-- ─── the game's cursors, to pick one by sight ────────────────────────────────────────────────
+
+local PICK_COLS, PICK_CELL = 10, 46;
+local function CursorPicker()
+	local c = ui.cursors;
+	if not c then
+		local list = LW.cursor.GAME;
+		c = CreateFrame("Frame", "LairWatchCursorPicker", win);
+		c:SetAllPoints(win);
+		c:SetFrameLevel((win:GetFrameLevel() or 1) + 40);
+		c:EnableMouse(true);
+		c.shade = Piece(c:CreateTexture(nil, "BACKGROUND"));
+		c.shade:SetAllPoints(c);
+		c.shade:SetVertexColor(0, 0, 0, 0.65);
+		local rows = math.ceil(getn(list) / PICK_COLS);
+		local box = CreateFrame("Frame", nil, c);
+		box:SetWidth(PICK_COLS * PICK_CELL + 28);
+		box:SetHeight(rows * PICK_CELL + 96);
+		box:SetPoint("CENTER", c, "CENTER", 0, 10);
+		box:SetBackdrop(FLAT);
+		box:SetBackdropColor(0.07, 0.07, 0.09, 0.98);
+		box:SetBackdropBorderColor(0.75, 0.55, 1, 1);
+		c.title = Label(box, "Pick a cursor", "GameFontNormalLarge");
+		c.title:SetPoint("TOP", box, "TOP", 0, -12);
+		c.name = Label(box, "");
+		c.name:SetPoint("BOTTOMLEFT", box, "BOTTOMLEFT", 16, 18);
+		c.cells = {};
+		for i = 1, getn(list) do
+			local name = list[i];
+			local col, row = (i - 1) % PICK_COLS, floor((i - 1) / PICK_COLS);
+			local b = Button(box, "", PICK_CELL - 4, PICK_CELL - 4, function()
+				Cfg().cursorGame = name;
+				Done();
+			end);
+			b:SetPoint("TOPLEFT", box, "TOPLEFT", 14 + col * PICK_CELL, -40 - row * PICK_CELL);
+			b.icon = b:CreateTexture(nil, "ARTWORK");
+			b.icon:SetWidth(PICK_CELL - 10);
+			b.icon:SetHeight(PICK_CELL - 10);
+			b.icon:SetPoint("CENTER", b, "CENTER", 0, 0);
+			b.icon:SetTexture(LW.cursor.GamePath(name));
+			b.icon:Show();
+			b.cursor = name;
+			b:SetScript("OnEnter", function()
+				b:SetBackdropBorderColor(1, 0.82, 0, 1);
+				c.name:SetText(name);
+			end);
+			b:SetScript("OnLeave", function()
+				SetActive(b, b.active);
+				c.name:SetText(Cfg().cursorGame or "Point");
+			end);
+			c.cells[i] = b;
+		end
+		c.done = Button(box, "Done", 90, 22, function() c:Hide(); end);
+		c.done:SetPoint("BOTTOMRIGHT", box, "BOTTOMRIGHT", -14, 14);
+		c.Mark = function()
+			local now = Cfg().cursorGame or "Point";
+			for i = 1, getn(c.cells) do
+				SetActive(c.cells[i], c.cells[i].cursor == now);
+			end
+			c.name:SetText(now);
+		end;
+		table.insert(refreshers, function()
+			if c:IsShown() then
+				c.Mark();
+			end
+		end);
+		ui.cursors = c;
+	end
+	c:Show();
+	c.Mark();
+end
+O.CursorPicker = CursorPicker;
+
+-- The row with the picked cursor: its picture, its name, and Choose.
+local function CursorRow(panel, when)
+	local row = Row(panel, "Cursor", when, 40);
+	row.key = "cursorGame";
+	row.icon = row:CreateTexture(nil, "ARTWORK");
+	row.icon:SetWidth(32);
+	row.icon:SetHeight(32);
+	row.icon:SetPoint("LEFT", row, "LEFT", CX, 0);
+	row.icon:Show();
+	row.name = Label(row, "");
+	row.name:SetPoint("LEFT", row.icon, "RIGHT", 8, 0);
+	row.choose = Button(row, "Choose...", 90, 20, CursorPicker);
+	row.choose:SetPoint("LEFT", row, "LEFT", CX + 150, 0);
+	table.insert(panel.refreshers, function()
+		local name = Cfg().cursorGame or "Point";
+		row.icon:SetTexture(LW.cursor.GamePath(name));
+		row.name:SetText(name);
+	end);
+	return row;
+end
+
+local function BuildGeneral()
+	local g = Page("general");
+	ui.general = g;
+
+	Section(g, "Lair Watch");
+	CCheck(g, "Lair Watch on", "enabled", "Everything it draws and shows (off: nothing at all)");
+	CCheck(g, "Telegraphs", "tele", "Rings and cones for your own skills, sets and jewelry");
+	CCheck(g, "Minimap button", "minimap", "Left-click opens this window, right-click turns it all off");
+
+	Section(g, "Drawing");
+	CStep(g, "Opacity", "alpha", 0.05, 0.1, 1, Pct);
+	CStep(g, "Line width", "width", 0.5, 1, 8, Px);
+	CStep(g, "Draw distance", "view", 10, 40, 400, Yd);
+	Text(g, "Now", nil, Cost);
+	Text(g, "", nil, function()
+		return "What the drawing takes each frame. /lairs perf prints it over a stretch of play.";
+	end, 30, true);
+
+	-- the outline round the mouse cursor (Cursor.lua)
+	Section(g, "Cursor");
+	Text(g, "", nil, function()
+		return "Game puts one of the game's own cursors in place of the pointer: pick it by sight with Choose. The game sets"
+			.. " its cursor back often, so LairWatch sets it again each frame. Outline draws a white outline with a black edge"
+			.. " beneath the real pointer instead: it trails a little when the mouse moves fast, and Size and the nudges line it"
+			.. " up. Your own cursor picture can't be swapped in: the game only takes its own cursor files.";
+	end, 58, true);
+	local function CurOn() return Cfg().cursor; end
+	local function CurGame() local c = Cfg(); return c.cursor and c.cursorMode == "game"; end
+	local function CurUnder() local c = Cfg(); return c.cursor and c.cursorMode == "under"; end
+	CCheck(g, "Cursor", "cursor", "A cursor of your choice in place of the pointer, or an outline round it");
+	CChoice(g, "How", "cursorMode", { { "game", "Game cursor", 100 }, { "under", "Outline", 80 } }, CurOn);
+	CursorRow(g, CurGame);
+	CCheck(g, "Keep the game's other cursors", "cursorKeep",
+		"The game's own cursor over a unit, while a spell waits for a target, and while you hold something", CurGame);
+	CChoice(g, "Picture", "cursorShape", { { "outline", "Outline", 70 }, { "whole", "Whole", 60 } }, CurUnder);
+	CStep(g, "Size", "cursorSize", 1, 16, 128, Px, CurUnder);
+	CStep(g, "Nudge right", "cursorX", 1, -32, 32, Px, CurUnder);
+	CStep(g, "Nudge down", "cursorY", 1, -32, 32, Px, CurUnder);
+	CStep(g, "Opacity", "cursorAlpha", 0.05, 0.1, 1, Pct, CurUnder);
+	CCheck(g, "Hide while turning", "cursorTurn", "Hidden while you turn the camera with a mouse button", CurUnder);
+	CColor(g, "Outline tint", "cursorTint");
+
+	Section(g, "Try it");
+	Actions(g, "Preview", nil, { { "Made-up lairs round you (45 sec)", function()
+		if LW.StartTest and not (LW.state and LW.state.test) then
+			LW.StartTest();
+		elseif LW.EndTest then
+			LW.EndTest();
+		end
+	end } });
+
+	-- everything as it came, asked first
+	Section(g, "Start over");
+	Actions(g, "Defaults", nil, { { "Reset everything to defaults", function()
+		Confirm("Every setting on every page, every telegraph and every colour go back to their defaults. This can't be undone.",
+			"Reset everything", function()
+				ResetEverything();
+				Done();
+			end);
+	end } });
+
+	Section(g, "Commands");
+	Text(g, "/lairs", nil, function() return "opens this window"; end);
+	Text(g, "/lairs tele", nil, function() return "opens it on your class's telegraphs"; end);
+	Text(g, "/lairs tele status", nil, function() return "the telegraphs your hero has, their sizes and cooldowns"; end);
+	Text(g, "/lairs sound status", nil, function() return "the skills you gave a sound, and the last one played"; end);
+	Text(g, "/lairs perf", nil, function() return "what the drawing has cost since you last asked"; end);
+	Text(g, "/lairs test", nil, function() return "made-up lairs round you, anywhere"; end);
+	Text(g, "/lairs cursor", nil, function() return "tries swapping the cursor a few ways, to see which works"; end);
+	Text(g, "/lairs help", nil, function() return "every command"; end);
+	Scrolls(g, -(H - TOP - 10 - 10), 6);
+	table.insert(g.refreshers, function() Layout(g); end);
+end
+
+-- ─── the All telegraphs page: one change to many telegraphs at a time ────────────────────────
+
+-- A colour to give many telegraphs: its swatch, the presets, Pick, and Apply.
+local function BulkColor(panel, label, key, apply)
+	local function C()
+		local b = BulkDB().bulk;
+		b[key] = type(b[key]) == "table" and b[key] or { 1, 1, 1 };
+		return b[key];
+	end
+	local row = Color(panel, label, nil, C, function() return { 1, 1, 1 }; end, nil, nil);
+	local go = Button(row, "Apply", 50, 18, function() apply(C()); end);
+	go:SetPoint("LEFT", row.pick, "RIGHT", 6, 0);
+	row.apply = go;
+	return row;
+end
+
+local function BuildAll()
+	local a = Page("all");
+	ui.all = a;
+	local function Scope() return BulkDB().bulkScope or "mine"; end
+	-- fn(def, settings) on every telegraph the page reaches (false: not that one)
+	local function Each(key, fn) Bulk(Reach(Scope()), key, fn); end
+	local function Set(key, v) return function() Each(key, function(_, s) s[key] = v; end); end; end
+
+	Section(a, "Which telegraphs");
+	Choice(a, "Change", nil, { { "mine", "Your class", 90 }, { "all", "Every class", 90 } },
+		Scope, function(v) BulkDB().bulkScope = v; end);
+	Check(a, "Keep my own", nil, function() return BulkDB().bulkLeave ~= false; end, function(v) BulkDB().bulkLeave = v; end,
+		"Leave what I changed on a telegraph's own page");
+	Actions(a, "Set by hand", nil, { { "Forget which ones I set by hand", function()
+		Bulk(Reach(Scope()), "", function(_, s) s.hand = nil; end);
+	end } });
+	Text(a, "Done", nil, function() return ui.said or "Nothing changed yet."; end);
+
+	Section(a, "For every telegraph");
+	Check(a, "Hide them all", nil, function() return TeleSaved().hidden; end, function(v) TeleSaved().hidden = v and true or false; end,
+		"Hidden for now, their settings kept (Hide all at the top)", "hidden");
+	Choice(a, "Cones point", nil, { { "auto", "Where casts land", 112 }, { "facing", "Where you face", 104 }, { "nearest", "Nearest enemy", 104 } },
+		function() return TeleSaved().aim; end, function(v) TeleSaved().aim = v; end, "aim");
+	Check(a, "Area stat", nil, function() return TeleSaved().areaStat; end, function(v) TeleSaved().areaStat = v and true or false; end,
+		"Sizes grow with your run's area stat", "areaStat");
+	Actions(a, "Test", nil, { { "Every one your hero has", function()
+		local t = TL();
+		if t.Refresh then
+			t.Refresh(GetTime());
+		end
+		for i = 1, getn(t.owned) do
+			t.Test(t.owned[i]);
+		end
+		Said(string.format("Testing %d telegraphs for 3 seconds.", getn(t.owned)));
+		Refresh();
+	end } });
+
+	Section(a, "Quick changes");
+	Actions(a, "Every one", nil, { { "Turn on", Set("enabled", true) }, { "Turn off", Set("enabled", false) } });
+	-- a mode only where the telegraph has it (a ring or cone round you)
+	local function Mode(m)
+		return function()
+			Each("mode", function(d, s)
+				if not Round(d) then
+					return false;
+				end
+				s.mode = m;
+			end);
+		end;
+	end
+	Actions(a, "When", nil, { { "Briefly on cast", Mode("cast") }, { "Always", Mode("cooldown") } });
+	Actions(a, "Plain look", nil, { { "Outline only, no fills or pulses", function()
+		Each("", function(_, s)
+			s.lineOn, s.glow, s.fillOn, s.areaOn, s.frontOn, s.pulseOn = true, false, false, false, false, false;
+			s.cdFill, s.durFill, s.uptime = false, false, false;
+		end);
+	end } });
+
+	-- each part on or off everywhere
+	Section(a, "Parts");
+	local PARTS = { { "Outline", "lineOn" }, { "Glow", "glow" }, { "Fill", "fillOn" }, { "Background area", "areaOn" },
+		{ "Front line", "frontOn" }, { "Cast pulse", "pulseOn" }, { "Cooldown fill", "cdFill" },
+		{ "Duration fill", "durFill" }, { "Uptime look", "uptime" } };
+	for i = 1, getn(PARTS) do
+		local part = PARTS[i];
+		Actions(a, part[1], nil, { { "On", Set(part[2], true) }, { "Off", Set(part[2], false) } });
+	end
+
+	-- a number for every one: set it, then Apply
+	Section(a, "Numbers");
+	local function Number(label, key, step, lo, hi, fmt, start, apply)
+		local row = Stepper(a, label, nil, function()
+				local b = BulkDB().bulk;
+				if b[key] == nil then
+					b[key] = start;
+				end
+				return b[key];
+			end,
+			function(v) BulkDB().bulk[key] = v; end, step, lo, hi, fmt);
+		local go = Button(row, "Apply", 50, 18, function()
+			local v = BulkDB().bulk[key] or start;
+			Each(key, function(d, s) return apply(d, s, v); end);
+		end);
+		go:SetPoint("LEFT", row, "LEFT", CX + 160, 0);
+		row.apply = go;
+	end
+	local function Plain(key) return function(_, s, v) s[key] = v; end; end
+	Number("Outline width", "width", 0.5, 1, 12, Px, 2, Plain("width"));
+	Number("Outline opacity", "lineA", 0.05, 0, 1, Pct, 0.85, function(d, _, v) TL().Color(d, "line")[4] = v; end);
+	Number("Fill opacity", "fillA", 0.05, 0, 1, Pct, 0.15, function(d, _, v) TL().Color(d, "fill")[4] = v; end);
+	Number("Flash length", "flash", 0.1, 0.1, 5, Sec, 0.6, Plain("flash"));
+	Number("Fill detail", "strip", 1, 1, 8, function(v) return string.format("%g px strips", v); end, 3, Plain("strip"));
+	Number("Size override", "length", 0.5, 0, 100, function(v) return v <= 0 and "off (automatic)" or Yd(v); end, 0, Plain("length"));
+	Number("Cone width", "angle", 5, 20, 180, function(v) return string.format("%d degrees", v); end, 90,
+		function(d, s, v) if d.shape ~= "cone" then return false; end s.angle = v; end);
+	Number("Most at once", "most", 1, 0, 40, function(v) return v <= 0 and "no limit" or string.format("%d rings", v); end, 0,
+		function(d, s, v) if not Many(d) then return false; end s.most = v; end);
+
+	Section(a, "Colours");
+	BulkColor(a, "Outline colour", "line", function(c)
+		Each("line", function(d) local x = TL().Color(d, "line"); x[1], x[2], x[3] = c[1], c[2], c[3]; end);
+	end);
+	BulkColor(a, "Fill colour", "fill", function(c)
+		Each("fill", function(d) local x = TL().Color(d, "fill"); x[1], x[2], x[3] = c[1], c[2], c[3]; end);
+	end);
+	-- back to each one's own colours (their opacity stays)
+	local function Own(key)
+		return function(d)
+			local c, x = TL().Defaults(d)[key], TL().Color(d, key);
+			x[1], x[2], x[3] = c[1], c[2], c[3];
+		end;
+	end
+	Actions(a, "Own colours", nil, { { "Each one's own outline", function() Each("line", Own("line")); end },
+		{ "Each one's own fill", function() Each("fill", Own("fill")); end } });
+
+	-- the ones it reaches back as they came, asked first (everything: the General page)
+	Section(a, "Start over");
+	Actions(a, "Defaults", nil, { { "Reset every one to its defaults", function()
+		local defs = Reach(Scope());
+		Confirm(string.format("The %d telegraphs chosen above go back to their defaults, the settings you changed on their own pages too. This can't be undone.",
+			getn(defs)), "Reset them", function()
+				for i = 1, getn(defs) do
+					TL().Reset(defs[i]);
+				end
+				Said(string.format("Reset %d telegraphs to their defaults.", getn(defs)));
+				Refresh();
+			end);
+	end } });
+
+	Scrolls(a, -(H - TOP - 10 - 10), 6);
+	table.insert(a.refreshers, function() Layout(a); end);
+end
+
+-- ─── the Guardians page: the timers, the pointer and the next guardian ───────────────────────
+
+local function BuildGuardians()
+	local g = Page("guardians");
+	ui.guardians = g;
+	local function Put(key, place)
+		return function()
+			local _, db = LW.Settings();
+			if db then
+				db[key] = nil;
+				if place then
+					place();
+				end
+			end
+		end;
+	end
+
+	Section(g, "Timers box");
+	CCheck(g, "Timers box", "panel", "Each lair's timer, the goblin portal's and the rift's, in one box");
+	local function Box() return Cfg().panel; end
+	CCheck(g, "Lock it", "locked", "Can't be dragged, clicks pass through", Box);
+	CCheck(g, "Title", "boxTitle", "\"Guardian lairs\" at its top", Box);
+	CCheck(g, "Next guardian", "boxNext", "The next guardian's countdown in large type at its top", Box);
+	CCheck(g, "Bars", "boxBars", "A bar under each timer, filling as it runs out", Box);
+	CCheck(g, "Sleeping guardians", "boxAsleep", "A row for each", Box);
+	CCheck(g, "Awake guardians", "boxAwake", "A row for each", Box);
+	CCheck(g, "Empty lairs", "boxEmpty", "A row for each, with its timer", Box);
+	CCheck(g, "Distance", "boxDist", "How far each guardian is", Box);
+	CCheck(g, "Health", "boxHP", "An awake guardian's health (and its bar)", Box);
+	CCheck(g, "Wake warning", "boxWakeWarn", "\"wakes in N yd\" as you near a sleeping one", Box);
+	CCheck(g, "Say where it comes", "panelHint", "On the next lair's row, whether its spot is marked", Box);
+	CCheck(g, "Goblin portal", "boxPortal", "The portal's time left, then the treasury's", Box);
+	CCheck(g, "Rift", "boxRift", "The rift crystals gathered, and its portal", Box);
+	CCheck(g, "Cursed chest", "boxCursed", "The time before it crumbles", Box);
+	CCheck(g, "Boss chests", "boxBoss", "Where they stand; after a victory, the time left to claim the victory chests", Box);
+	CCheck(g, "Caches", "boxCache", "How many stand, their price and the nearest's distance", Box);
+	CChoice(g, "Order", "boxSort", { { "lair", "By lair", 70 }, { "time", "What comes first", 120 } }, Box);
+	CStep(g, "Size", "panelScale", 0.05, 0.5, 2, Pct, Box);
+	CStep(g, "Width", "boxWidth", 10, 160, 500, function(v) return string.format("%d", v); end, Box);
+	CStep(g, "Name size", "boxFontSize", 1, 8, 24, function(v) return string.format("%d", v); end, Box);
+	CStep(g, "Timer size", "boxTimeSize", 1, 8, 32, function(v) return string.format("%d", v); end, Box);
+	CStep(g, "Countdown size", "boxHeadSize", 1, 10, 48, function(v) return string.format("%d", v); end, Box);
+	CStep(g, "Bar height", "boxBarHeight", 1, 2, 12, Px, Box);
+	CStep(g, "Background", "panelAlpha", 0.05, 0, 1, Pct, Box);
+	CCheck(g, "Border", "boxBorder", "Its gold edge", Box);
+	CColor(g, "Asleep", "asleep");
+	CColor(g, "Awake", "awake");
+	CColor(g, "Empty lair", "empty");
+	CColor(g, "Next to come", "new");
+	CColor(g, "Bars", "bar");
+	CColor(g, "Rift", "rift");
+	Actions(g, "Place", nil, { { "Put it back in its place", Put("panelPos", function() LW.PlacePanel(); end) } });
+
+	Section(g, "Next guardian timer");
+	CCheck(g, "Timer", "nextTimer", "When the next empty lair fills, where the pointer stands");
+	local function Timer() return Cfg().nextTimer; end
+	CChoice(g, "Shows", "nextTimerWhen", { { "hidden", "While the pointer isn't showing", 190 }, { "off", "Only with the pointer off", 160 } }, Timer);
+	CCheck(g, "Heading", "nextTimerLabel", "\"Next guardian\" over it", Timer);
+	CCheck(g, "Lair name", "nextTimerName", "The lair's name over the time", Timer);
+	CStep(g, "Text size", "nextTimerSize", 1, 12, 64, function(v) return string.format("%d", v); end, Timer);
+	CStep(g, "Soon colour", "nextTimerSoon", 1, 0, 60, function(v) return v <= 0 and "never" or string.format("last %d sec", v); end, Timer);
+	CStep(g, "Opacity", "nextTimerAlpha", 0.05, 0.1, 1, Pct, Timer);
+	CCheck(g, "Lock it", "nextTimerLocked", "Can't be dragged, clicks pass through", Timer);
+	CColor(g, "Colour", "timer");
+	CColor(g, "Soon", "timerSoon");
+	Actions(g, "Place", Timer, { { "Back on the pointer", Put("timerPos", function() LW.PlaceTimer(); end) } });
+
+	Section(g, "Pointer");
+	CCheck(g, "Pointer", "pointer", "A 3D arrow turning toward the nearest guardian");
+	local function Ptr() return Cfg().pointer; end
+	CCheck(g, "Sleeping ones", "pointerAsleep", "It may point at a sleeping guardian", Ptr);
+	CCheck(g, "Awake ones", "pointerAwake", "And at an awake one, as it moves", Ptr);
+	CCheck(g, "Name", "pointerName", "The guardian's name under it", Ptr);
+	CCheck(g, "Distance", "pointerDist", "How far it is, under that", Ptr);
+	CCheck(g, "Bob", "pointerBob", "A gentle bob", Ptr);
+	CCheck(g, "Lock it", "pointerLocked", "Can't be dragged, clicks pass through", Ptr);
+	CChoice(g, "Arrow", "pointerStyle", { { "gold", "Gold", 60 }, { "steel", "Steel", 60 } }, Ptr);
+	CStep(g, "Size", "pointerSize", 4, 32, 200, function(v) return string.format("%d", v); end, Ptr);
+	CStep(g, "Opacity", "pointerAlpha", 0.05, 0.1, 1, Pct, Ptr);
+	CStep(g, "Hidden within", "pointerHideYd", 1, 0, 60, function(v) return v <= 0 and "never" or Yd(v); end, Ptr);
+	CColor(g, "Tint", "pointer");
+	Actions(g, "Place", nil, { { "Put it back in its place", Put("pointerPos", function()
+		if LW.PlacePointer then
+			LW.PlacePointer();
+		end
+	end) } });
+
+	-- the goblin portal (Portals.lua)
+	Section(g, "Goblin portal");
+	Text(g, "", nil, function()
+		return "The goblin treasury's portal stays open 25 seconds. Its time left shows when it came while LairWatch watched"
+			.. " (not after a /reload with it already open). There's no timer for the next portal: the game rolls whether one"
+			.. " comes and when, so no timer could be exact. The rift crystals aren't marked by the game, so only how many are"
+			.. " gathered shows (in the timers box).";
+	end, 58, true);
+	CCheck(g, "Ring on the ground", "portalRing", "Round the portal, its fill draining as the time runs out");
+	local function Ring() return Cfg().portalRing; end
+	CStep(g, "Ring size", "portalRingYd", 0.5, 1, 15, Yd, Ring);
+	CStep(g, "Fill", "portalRingFill", 0.05, 0, 1, function(v) return v <= 0 and "none" or Pct(v); end, Ring);
+	CCheck(g, "Time over it", "portalRingText", "The seconds left, over the portal", Ring);
+	CCheck(g, "Timer", "portalTimer", "A movable timer for it");
+	CCheck(g, "Arrow", "portalArrow", "A 3D arrow to it, over the timer (off: the timer alone)");
+	local function PT() return Cfg().portalTimer or Cfg().portalArrow; end
+	CCheck(g, "Rift portal too", "portalArrowRift", "The arrow points at the rift's open portal when no goblin portal stands", function() return Cfg().portalArrow; end);
+	CCheck(g, "Heading", "portalLabel", "\"Goblin portal\" over the time", PT);
+	CCheck(g, "Distance", "portalDist", "How far it is, under the time", PT);
+	CChoice(g, "Arrow look", "portalStyle", { { "gold", "Gold", 60 }, { "steel", "Steel", 60 } }, function() return Cfg().portalArrow; end);
+	CStep(g, "Arrow size", "portalSize", 4, 24, 200, function(v) return string.format("%d", v); end, function() return Cfg().portalArrow; end);
+	CStep(g, "Text size", "portalTextSize", 1, 8, 48, function(v) return string.format("%d", v); end, PT);
+	CStep(g, "Opacity", "portalAlpha", 0.05, 0.1, 1, Pct, PT);
+	CCheck(g, "Lock it", "portalLocked", "Can't be dragged, clicks pass through", PT);
+	CColor(g, "Colour", "portal");
+	CColor(g, "Last seconds", "portalSoon");
+	Actions(g, "Place", nil, { { "Put it back in its place", Put("portalPos", function()
+		if LW.portals then
+			LW.portals.Place();
+		end
+	end) } });
+
+	-- the chests (Chests.lua)
+	Section(g, "Chests");
+	Text(g, "", nil, function()
+		return "The game gives each chest's exact place, so the rings sit right on them. A cursed chest crumbles 40 seconds"
+			.. " after it comes (its time shows when it came while LairWatch watched). Caches and boss chests don't crumble, so"
+			.. " they have no timer; after a victory the victory chests' claim time shows. There's no timer for the next chest:"
+			.. " caches come sooner in a group and stop at three, and a cursed chest waits while a boss is up, so no timer could be exact.";
+	end, 58, true);
+	CCheck(g, "Cache rings", "chestCacheRing", "A ring round each cache, its price over it");
+	CCheck(g, "Cache arrow", "chestCacheArrow", "A movable 3D arrow to the nearest cache, with its price");
+	CCheck(g, "Boss chest rings", "chestBossRing", "A ring round each boss chest");
+	CCheck(g, "Boss chest arrow", "chestBossArrow", "A movable 3D arrow to the nearest boss chest");
+	CCheck(g, "Victory claim timer", "chestBossTimer", "After a victory, the time left to claim the victory chests (movable)");
+	CCheck(g, "Cursed chest ring", "chestCursedRing", "Round it, its fill draining as its 40 seconds run out");
+	CCheck(g, "Cursed chest timer", "chestCursedTimer", "A movable timer for it");
+	CCheck(g, "Cursed chest arrow", "chestCursedArrow", "A 3D arrow to it, over its timer (off: the timer alone)");
+	local function CRing() local c = Cfg(); return c.chestCacheRing or c.chestBossRing or c.chestCursedRing; end
+	local function CArrow() local c = Cfg(); return c.chestCacheArrow or c.chestBossArrow or c.chestCursedArrow; end
+	local function CFrame() local c = Cfg(); return CArrow() or c.chestCursedTimer or c.chestBossTimer; end
+	CStep(g, "Ring size", "chestRingYd", 0.5, 1, 10, Yd, CRing);
+	CStep(g, "Fill", "chestRingFill", 0.05, 0, 1, function(v) return v <= 0 and "none" or Pct(v); end, CRing);
+	CCheck(g, "Time over it", "chestRingText", "The cursed chest's seconds left (a cache's price) over each", CRing);
+	CCheck(g, "Heading", "chestLabel", "The chest's name over its timer or arrow", CFrame);
+	CCheck(g, "Distance", "chestDist", "How far it is, under that", CFrame);
+	CChoice(g, "Arrow look", "chestStyle", { { "gold", "Gold", 60 }, { "steel", "Steel", 60 } }, CArrow);
+	CStep(g, "Arrow size", "chestSize", 4, 24, 200, function(v) return string.format("%d", v); end, CArrow);
+	CStep(g, "Text size", "chestTextSize", 1, 8, 48, function(v) return string.format("%d", v); end);
+	CStep(g, "Opacity", "chestAlpha", 0.05, 0.1, 1, Pct, CFrame);
+	CCheck(g, "Lock them", "chestLocked", "Can't be dragged, clicks pass through", CFrame);
+	CColor(g, "Cache", "chestCache");
+	CColor(g, "Boss chest", "chestBoss");
+	CColor(g, "Cursed chest", "chestCursed");
+	CColor(g, "Last seconds", "chestSoon");
+	Actions(g, "Place", nil, { { "Put them back in their places", Put("chestPos", function()
+		if LW.chests then
+			LW.chests.Place();
+		end
+	end) } });
+
+	-- the next guardian's marks on the ground (off by default, and not turned on by any all-on button)
+	Section(g, "Next guardian marks");
+	CCheck(g, "Where it comes", "band", "A mark where it will (or may) come");
+	CStep(g, "Shown from", "bandSoon", 5, 5, 180, function(v) return string.format("%d sec before", v); end);
+	CCheck(g, "Best spot", "best", "Where to stand for it to come nearest");
+	CCheck(g, "Labels", "text", "Each mark's countdown, odds and reach");
+	CCheck(g, "Edge arrows", "predArrow", "An arrow to a mark off the screen");
+	CCheck(g, "Lair ring arcs", "arcs", "The lair ring, lit where it may come");
+	CColor(g, "Best spot", "wait");
+	Actions(g, "Learned", nil, { { "Forget the lair spots learned", function()
+		local _, db = LW.Settings();
+		if db then
+			db.spots = {};
+			LW.Print("forgot where lairs have come in every arena.");
+		end
+	end } });
+
+	-- the arrival line (off by default, and not turned on by any all-on button)
+	Section(g, "Arrival line");
+	CCheck(g, "Line on the ground", "path", "Dots from you to a guardian that has just come");
+	CCheck(g, "Edge arrow", "arrow", "An arrow to it while it's off the screen");
+	CStep(g, "Shown for", "pathTime", 1, 3, 60, function(v) return string.format("%d sec at most", v); end);
+	CStep(g, "Gone within", "pathStopYd", 1, 5, 80, Yd);
+	CStep(g, "Dot spacing", "pathGap", 0.5, 1, 10, Yd);
+	CStep(g, "Dot size", "pathSize", 0.05, 0.2, 2, Yd);
+	CColor(g, "Colour", "path");
+
+	Section(g, "Colours");
+	Actions(g, "Defaults", nil, { { "Every colour on this page back as it came", function()
+		for k, d in pairs(LW.COLOR_DEFAULTS) do
+			local c = LW.COLOR[k];
+			c[1], c[2], c[3] = d[1], d[2], d[3];
+		end
+		Done();
+	end } });
+	Text(g, "", nil, function()
+		return "The rings round the guardians are shelved for now; their settings are kept for when they come back.";
+	end, 30, true);
+
+	Scrolls(g, -(H - TOP - 10 - 10), 6);
+	table.insert(g.refreshers, function() Layout(g); end);
+end
+
+-- ─── the window ──────────────────────────────────────────────────────────────────────────────
+
+local function BuildHeader()
+	local icon = win:CreateTexture(nil, "ARTWORK");
+	icon:SetTexture(ICONS.addon);
+	icon:SetWidth(28);
+	icon:SetHeight(28);
+	icon:SetPoint("TOPLEFT", win, "TOPLEFT", 14, -12);
+	local title = Label(win, "Lair Watch", "GameFontNormalLarge");
+	title:SetPoint("TOPLEFT", win, "TOPLEFT", 50, -13);
+	local sub = Label(win, "");
+	sub:SetTextColor(0.6, 0.6, 0.65);
+	sub:SetPoint("TOPLEFT", win, "TOPLEFT", 50, -31);
+	ui.close = Button(win, "x", 22, 22, function() win:Hide(); end);
+	ui.close:SetPoint("TOPRIGHT", win, "TOPRIGHT", -10, -12);
+	-- every telegraph off and on again
+	ui.hideAll = Button(win, "", 96, 22, function()
+		local sv = TeleSaved();
+		sv.hidden = not sv.hidden;
+		Refresh();
+	end);
+	ui.hideAll:SetPoint("RIGHT", ui.close, "LEFT", -6, 0);
+	-- made-up lairs round you
+	ui.preview = Button(win, "Preview lairs", 96, 22, function()
+		if LW.StartTest and not (LW.state and LW.state.test) then
+			LW.StartTest();
+		elseif LW.EndTest then
+			LW.EndTest();
+		end
+		Refresh();
+	end);
+	ui.preview:SetPoint("RIGHT", ui.hideAll, "LEFT", -6, 0);
+	local rule = Rule(win, 0.15);
+	rule:SetPoint("TOPLEFT", win, "TOPLEFT", 10, -46);
+	rule:SetPoint("TOPRIGHT", win, "TOPRIGHT", -10, -46);
+
+	-- the page's own heading, above its list
+	ui.pageIcon = win:CreateTexture(nil, "ARTWORK");
+	ui.pageIcon:SetWidth(32);
+	ui.pageIcon:SetHeight(32);
+	ui.pageIcon:SetPoint("TOPLEFT", win, "TOPLEFT", NAV_W + 18, -58);
+	ui.pageTitle = Label(win, "", "GameFontNormalLarge");
+	ui.pageTitle:SetPoint("TOPLEFT", win, "TOPLEFT", NAV_W + 58, -58);
+	ui.pageSub = Label(win, "");
+	ui.pageSub:SetTextColor(0.7, 0.7, 0.75);
+	ui.pageSub:SetPoint("TOPLEFT", win, "TOPLEFT", NAV_W + 58, -77);
+	ui.pageNote = Label(win, "");
+	ui.pageNote:SetTextColor(1, 0.6, 0.2);
+	ui.pageNote:SetPoint("TOPLEFT", win, "TOPLEFT", NAV_W + 58, -92);
+
+	table.insert(refreshers, function()
+		local sv = TeleSaved();
+		local cfg = Cfg();
+		ui.hideAll.text:SetText(sv.hidden and "Show all" or "Hide all");
+		ui.preview.text:SetText((LW.state and LW.state.test) and "Stop preview" or "Preview lairs");
+		local myClass = HeroClass();
+		local text = myClass and string.format("Playing %s", CLASS_NAMES[myClass] or myClass) or "Your class isn't known yet";
+		if cfg and not cfg.enabled then
+			sub:SetText(text .. ". Lair Watch is off: turn it on on the General page.");
+			sub:SetTextColor(1, 0.6, 0.2);
+		elseif sv.hidden then
+			sub:SetText(text .. ". Every telegraph is hidden: Show all brings them back.");
+			sub:SetTextColor(1, 0.6, 0.2);
+		else
+			sub:SetText(text);
+			sub:SetTextColor(0.6, 0.6, 0.65);
+		end
+	end);
+end
+
+-- ─── the Sounds page: a sound file of your own for any skill ─────────────────────────────────
+
+local SOUND_ROWS = 32;  -- the most skills a class has (Monk)
+
+local function BuildSounds()
+	local g = Page("sounds");
+	ui.sounds = g;
+	local function S() return LW.Sounds; end
+	local function SDB() return S().DB(); end
+
+	Section(g, "Your sounds");
+	Check(g, "Play my sounds", nil, function() return SDB().on; end, function(v) SDB().on = v and true or false; end,
+		"The sounds you set below, as each skill goes off", "soundsOn");
+	Choice(g, "Channel", nil, { { "Master", "Master", 70 }, { "SFX", "Effects", 70 }, { "Ambience", "Ambience", 80 }, { "Music", "Music", 64 } },
+		function() return SDB().channel; end, function(v) SDB().channel = v; end, "soundChannel");
+	Stepper(g, "Least gap", nil, function() return SDB().gap; end, function(v) SDB().gap = v; end, 0.05, 0, 2, Sec, "soundGap");
+	Text(g, "", nil, function()
+		return "Put sound files (.ogg, .mp3 or .wav) in Interface\\AddOns\\LairWatch\\Sounds, then type a file's name by its skill"
+			.. " (or several split by commas: one is picked at random each time, never the same twice in a row)"
+			.. " (a path with a folder in it, like Sound\\Spells\\..., plays a game sound). The channel's volume in the game's sound"
+			.. " settings is its volume. The skill's own sound still plays too: an addon can't mute it.";
+	end, 72, true);
+	Text(g, "Set", nil, function()
+		local n = S().Count();
+		local last = S().last;
+		local said = n == 0 and "No skill has a sound yet." or string.format("%d skill%s with a sound.", n, n == 1 and "" or "s");
+		if last then
+			said = said .. string.format(" Last played: %s%s.", S().NameOf(last.key or "?"), last.ok and "" or " (the game didn't take the file)");
+		end
+		return said;
+	end);
+	Actions(g, "Clear", nil, { { "Clear every skill's sound", function()
+		Confirm("Every skill's sound file name is cleared. This can't be undone.", "Clear them all", function()
+			S().ClearAll();
+			Done();
+		end);
+	end } });
+
+	-- one class at a time (yours first), its skills in the game's order
+	Section(g, "Skills");
+	local classRow = Row(g, "Class", nil, 22);
+	local function Classes() return ClassOrder(); end
+	local function Current()
+		local list = Classes();
+		for i = 1, getn(list) do
+			if list[i] == ui.soundClass then
+				return i, list;
+			end
+		end
+		ui.soundClass = list[1];
+		return 1, list;
+	end
+	local function Step(n)
+		local i, list = Current();
+		ui.soundClass = list[(i - 1 + n) % getn(list) + 1];
+		Done();
+		Layout(g);
+	end
+	classRow.prev = Button(classRow, "<", 20, 18, function() Step(-1); end);
+	classRow.prev:SetPoint("LEFT", classRow, "LEFT", CX, 0);
+	classRow.name = Label(classRow, "", "GameFontHighlight");
+	classRow.name:SetPoint("LEFT", classRow, "LEFT", CX + 28, 0);
+	classRow.name:SetWidth(150);
+	classRow.next = Button(classRow, ">", 20, 18, function() Step(1); end);
+	classRow.next:SetPoint("LEFT", classRow, "LEFT", CX + 182, 0);
+	classRow.count = Label(classRow, "");
+	classRow.count:SetTextColor(0.55, 0.55, 0.6);
+	classRow.count:SetPoint("LEFT", classRow, "LEFT", CX + 212, 0);
+	table.insert(g.refreshers, function()
+		local _, list = Current();
+		local class = ui.soundClass;
+		local c = ClassColor(class);
+		classRow.name:SetText(CLASS_NAMES[class] or class);
+		classRow.name:SetTextColor(c[1], c[2], c[3]);
+		local skills, n = S().Skills(class), 0;
+		for i = 1, getn(skills) do
+			if S().Get(skills[i][1]) then
+				n = n + 1;
+			end
+		end
+		classRow.count:SetText(string.format("%d skills, %d with a sound%s", getn(skills), n,
+			class == HeroClass() and " · your class" or ""));
+	end);
+	ui.soundClassRow = classRow;
+
+	ui.soundRows = {};
+	local function SkillAt(i)
+		Current();
+		local skills = S().Skills(ui.soundClass);
+		return skills[i];
+	end
+	for i = 1, SOUND_ROWS do
+		local row = Row(g, "", function() return SkillAt(i) ~= nil; end, 22);
+		row.icon = row:CreateTexture(nil, "ARTWORK");
+		row.icon:SetWidth(16);
+		row.icon:SetHeight(16);
+		row.icon:SetPoint("LEFT", row, "LEFT", 0, 0);
+		row.label:ClearAllPoints();
+		row.label:SetPoint("LEFT", row, "LEFT", 22, 0);
+		row.label:SetWidth(150);
+		local box = CreateFrame("EditBox", nil, row);
+		if box.SetAutoFocus then
+			box:SetAutoFocus(false);
+		end
+		if box.SetMaxLetters then
+			box:SetMaxLetters(255);
+		end
+		if box.SetFontObject and GameFontHighlightSmall then
+			box:SetFontObject(GameFontHighlightSmall);
+		end
+		box:SetWidth(230);
+		box:SetHeight(18);
+		box:SetPoint("LEFT", row, "LEFT", 178, 0);
+		box:SetBackdrop(FLAT);
+		box:SetBackdropColor(0.05, 0.05, 0.08, 0.95);
+		box:SetBackdropBorderColor(0.35, 0.35, 0.45, 1);
+		if box.SetTextInsets then
+			box:SetTextInsets(5, 5, 0, 0);
+		end
+		local function Save()
+			local sk = SkillAt(i);
+			if sk and box.dirty then
+				box.dirty = false;
+				S().Set(sk[1], box:GetText() or "");
+				Done();
+			end
+		end
+		box:SetScript("OnTextChanged", function() if box.typing then box.dirty = true; end end);
+		box:SetScript("OnEditFocusGained", function() box.typing = true; box:SetBackdropBorderColor(0.75, 0.55, 1, 1); end);
+		box:SetScript("OnEditFocusLost", function() box.typing = false; box:SetBackdropBorderColor(0.35, 0.35, 0.45, 1); Save(); end);
+		box:SetScript("OnEnterPressed", function()
+			if box.ClearFocus then
+				box:ClearFocus();
+			end
+			box.typing = false;
+			Save();
+		end);
+		box:SetScript("OnEscapePressed", function()
+			box.dirty, box.typing = false, false;
+			local sk = SkillAt(i);
+			box:SetText(sk and S().Get(sk[1]) or "");
+			if box.ClearFocus then
+				box:ClearFocus();
+			end
+		end);
+		box:EnableMouseWheel(true);
+		box:SetScript("OnMouseWheel", function(_, delta) g.Scroll(delta); end);
+		row.box = box;
+		row.test = Button(row, "Test", 40, 18, function()
+			Save();
+			local sk = SkillAt(i);
+			local file = sk and (box:GetText() or "");
+			if file and file ~= "" then
+				local ok = S().Play(sk[1], file, true);
+				ui.soundSaid = ok and nil or "the game didn't play it";
+				Done();
+			end
+		end);
+		row.test:SetPoint("LEFT", row, "LEFT", 414, 0);
+		row.clear = Button(row, "Clear", 44, 18, function()
+			local sk = SkillAt(i);
+			if sk then
+				box.dirty, box.typing = false, false;
+				S().Set(sk[1], "");
+				Done();
+			end
+		end);
+		row.clear:SetPoint("LEFT", row, "LEFT", 460, 0);
+		row:EnableMouseWheel(true);
+		row:SetScript("OnMouseWheel", function(_, delta) g.Scroll(delta); end);
+		table.insert(g.refreshers, function()
+			local sk = SkillAt(i);
+			if not sk then
+				return;
+			end
+			local has = S().Owned(sk[1]);
+			row.label:SetText(sk[2]);
+			if has then
+				row.label:SetTextColor(0.4, 1, 0.4);
+			else
+				row.label:SetTextColor(0.8, 0.8, 0.85);
+			end
+			row.icon:SetTexture(sk[3] and ("Interface\\Icons\\" .. sk[3]) or ICONS.class);
+			if not box.typing then
+				box:SetText(S().Get(sk[1]) or "");
+				box.dirty = false;
+			end
+		end);
+		ui.soundRows[i] = row;
+	end
+	Scrolls(g, -(H - TOP - 10 - 10), 6);
+	table.insert(g.refreshers, function() Layout(g); end);
+end
+
+local function BuildIcons()
+	local g = Page("icons");
+	ui.icons = g;
+	local function IC() return LW.icons; end
+	local function All() return IC().List(); end
+	local function Sel()
+		local list = All();
+		local i = ui.iconSel or 1;
+		if i > getn(list) then
+			i = getn(list);
+		end
+		if i < 1 then
+			i = nil;
+		end
+		ui.iconSel = i;
+		return i and list[i], i;
+	end
+	local function Has() return Sel() ~= nil; end
+	local function Relay(i)
+		local f = IC().frames[i or ui.iconSel or 0];
+		if f then
+			f.laid = nil;
+		end
+	end
+	-- a row for the chosen icon's own setting
+	local function IGet(key) return function() local ic = Sel(); return ic and ic[key]; end; end
+	local function ISet(key) return function(v) local ic = Sel(); if ic then ic[key] = v; Relay(); end; end; end
+	local function ICheck(label, key, hint, when)
+		return Check(g, label, when or Has, IGet(key), ISet(key), hint, "icon." .. key);
+	end
+	local function IStep(label, key, step, lo, hi, fmt, when)
+		return Stepper(g, label, when or Has, function() local ic = Sel(); return ic and ic[key] or lo; end, ISet(key), step, lo, hi, fmt, "icon." .. key);
+	end
+	local function IChoice(label, key, choices, when)
+		return Choice(g, label, when or Has, choices, IGet(key), ISet(key), "icon." .. key);
+	end
+	local function IColor(label, key)
+		return Color(g, label, Has, function() local ic = Sel(); return ic and ic[key] or { 1, 1, 1 }; end,
+			function() return IC().COLOR_DEFAULTS[key]; end, nil, "icon." .. key);
+	end
+	local function Int(v) return string.format("%d", v); end
+
+	Section(g, "Icons");
+	CCheck(g, "Show my icons", "icons", "Each icon below, on the screen during a run");
+	CCheck(g, "Lock them", "iconsLocked", "Can't be dragged, clicks pass through");
+	Check(g, "Test", nil, function() return IC().testing; end, function(v) IC().Test(v); end,
+		"Every icon shows with a made-up cooldown and duration, anywhere", "iconsTest");
+	Text(g, "", nil, function()
+		return "Add an icon for any skill or racial, then set what it shows (its cooldown, its duration or both), when it shows,"
+			.. " and its look. Drag an icon to move it. A skill's duration comes from its buff; for a skill with none, set how long"
+			.. " it lasts and it's counted from each cast. A racial's clock comes from its aura and what its text says.";
+	end, 58, true);
+
+	-- adding: a skill of a class (yours first), or a racial
+	Section(g, "Add an icon");
+	local function Stepper3(label, list, getI, setI, onAdd, info)
+		local row = Row(g, label, nil, 22);
+		row.prev = Button(row, "<", 20, 18, function()
+			local l = list();
+			if getn(l) > 0 then
+				setI((getI() - 2) % getn(l) + 1);
+				Done();
+			end
+		end);
+		row.prev:SetPoint("LEFT", row, "LEFT", CX, 0);
+		row.icon = row:CreateTexture(nil, "ARTWORK");
+		row.icon:SetWidth(16);
+		row.icon:SetHeight(16);
+		row.icon:SetPoint("LEFT", row, "LEFT", CX + 26, 0);
+		row.name = Label(row, "", "GameFontHighlight");
+		row.name:SetPoint("LEFT", row, "LEFT", CX + 46, 0);
+		row.name:SetWidth(180);
+		row.name:SetJustifyH("LEFT");
+		row.next = Button(row, ">", 20, 18, function()
+			local l = list();
+			if getn(l) > 0 then
+				setI(getI() % getn(l) + 1);
+				Done();
+			end
+		end);
+		row.next:SetPoint("LEFT", row, "LEFT", CX + 230, 0);
+		row.add = Button(row, "Add", 44, 18, function()
+			local l = list();
+			local e = l[getI()];
+			if e then
+				onAdd(e);
+				Done();
+				Layout(g);
+			end
+		end);
+		row.add:SetPoint("LEFT", row, "LEFT", CX + 256, 0);
+		table.insert(g.refreshers, function()
+			local l = list();
+			local i = getI();
+			if i > getn(l) then
+				i = 1;
+				setI(1);
+			end
+			local e = l[i];
+			row.name:SetText(e and (e[2] .. (info and info(e) or "")) or "none");
+			row.icon:SetTexture(e and e[3] and ("Interface\\Icons\\" .. e[3]) or ICONS.class);
+		end);
+		return row;
+	end
+	local classRow = Row(g, "Class", nil, 22);
+	local function Classes() return ClassOrder(); end
+	local function ClassI()
+		local list = Classes();
+		for i = 1, getn(list) do
+			if list[i] == ui.iconClass then
+				return i, list;
+			end
+		end
+		ui.iconClass = list[1];
+		return 1, list;
+	end
+	classRow.prev = Button(classRow, "<", 20, 18, function()
+		local i, list = ClassI();
+		ui.iconClass, ui.iconSkill = list[(i - 2) % getn(list) + 1], 1;
+		Done();
+	end);
+	classRow.prev:SetPoint("LEFT", classRow, "LEFT", CX, 0);
+	classRow.name = Label(classRow, "", "GameFontHighlight");
+	classRow.name:SetPoint("LEFT", classRow, "LEFT", CX + 28, 0);
+	classRow.name:SetWidth(150);
+	classRow.next = Button(classRow, ">", 20, 18, function()
+		local i, list = ClassI();
+		ui.iconClass, ui.iconSkill = list[i % getn(list) + 1], 1;
+		Done();
+	end);
+	classRow.next:SetPoint("LEFT", classRow, "LEFT", CX + 182, 0);
+	table.insert(g.refreshers, function()
+		ClassI();
+		local c = ClassColor(ui.iconClass);
+		classRow.name:SetText((CLASS_NAMES[ui.iconClass] or ui.iconClass) .. (ui.iconClass == HeroClass() and " (you)" or ""));
+		classRow.name:SetTextColor(c[1], c[2], c[3]);
+	end);
+	ui.iconClassRow = classRow;
+	local function Skills()
+		ClassI();
+		return LW.Sounds and LW.Sounds.Skills(ui.iconClass) or {};
+	end
+	ui.iconSkillRow = Stepper3("Skill", Skills, function() return ui.iconSkill or 1; end, function(i) ui.iconSkill = i; end,
+		function(e)
+			local i = IC().Add("skill", e[1]);
+			if i then
+				ui.iconSel = i;
+			else
+				LW.Print("there's room for " .. IC().MAX .. " icons.");
+			end
+		end);
+	local function Racials() return IC().Racials(); end
+	local function RacialI()
+		if not ui.iconRacial then
+			local mine = IC().HeroRace();
+			local l = Racials();
+			ui.iconRacial = 1;
+			for i = 1, getn(l) do
+				if mine and l[i][4] == mine.key then
+					ui.iconRacial = i;
+				end
+			end
+		end
+		return ui.iconRacial;
+	end
+	ui.iconRacialRow = Stepper3("Racial", Racials, RacialI, function(i) ui.iconRacial = i; end,
+		function(e)
+			local i = IC().Add("racial", e[1], e[4]);
+			if i then
+				ui.iconSel = i;
+			else
+				LW.Print("there's room for " .. IC().MAX .. " icons.");
+			end
+		end,
+		function(e)
+			local mine = IC().HeroRace();
+			return mine and mine.key == e[4] and " (yours)" or "";
+		end);
+
+	-- the chosen icon
+	Section(g, "Your icons");
+	local pick = Row(g, "Icon", nil, 22);
+	pick.prev = Button(pick, "<", 20, 18, function()
+		local n = getn(All());
+		if n > 0 then
+			ui.iconSel = ((ui.iconSel or 1) - 2) % n + 1;
+			Done();
+		end
+	end);
+	pick.prev:SetPoint("LEFT", pick, "LEFT", CX, 0);
+	pick.icon = pick:CreateTexture(nil, "ARTWORK");
+	pick.icon:SetWidth(16);
+	pick.icon:SetHeight(16);
+	pick.icon:SetPoint("LEFT", pick, "LEFT", CX + 26, 0);
+	pick.name = Label(pick, "", "GameFontHighlight");
+	pick.name:SetPoint("LEFT", pick, "LEFT", CX + 46, 0);
+	pick.name:SetWidth(180);
+	pick.name:SetJustifyH("LEFT");
+	pick.next = Button(pick, ">", 20, 18, function()
+		local n = getn(All());
+		if n > 0 then
+			ui.iconSel = (ui.iconSel or 1) % n + 1;
+			Done();
+		end
+	end);
+	pick.next:SetPoint("LEFT", pick, "LEFT", CX + 230, 0);
+	pick.remove = Button(pick, "Remove", 60, 18, function()
+		local _, i = Sel();
+		if i then
+			IC().Remove(i);
+			Done();
+			Layout(g);
+		end
+	end);
+	pick.remove:SetPoint("LEFT", pick, "LEFT", CX + 256, 0);
+	table.insert(g.refreshers, function()
+		local ic, i = Sel();
+		if ic then
+			local kind = ic.kind == "racial" and "racial" or "skill";
+			pick.name:SetText(string.format("%s (%s, %d of %d)", ic.name or ic.key or "?", kind, i, getn(All())));
+			pick.icon:SetTexture(ic.icon and ("Interface\\Icons\\" .. ic.icon) or ICONS.class);
+			pick.remove:Show();
+		else
+			pick.name:SetText("none yet: add one above");
+			pick.icon:SetTexture(ICONS.class);
+			pick.remove:Hide();
+		end
+	end);
+	ui.iconPick = pick;
+
+	Section(g, "What it shows");
+	ICheck("Shown", "enabled", "This icon on the screen");
+	IChoice("Shows", "show", { { "both", "Both", 60 }, { "cd", "Cooldown", 80 }, { "dur", "Duration", 80 } });
+	IChoice("When", "when", { { "always", "Always", 60 }, { "ready", "Ready", 56 }, { "cooldown", "On cooldown", 90 },
+		{ "active", "While up", 70 }, { "inactive", "While down", 80 } });
+	IStep("Duration", "manualDur", 0.5, 0, 120, function(v) return v <= 0 and "from its buff" or Sec(v) .. " a cast"; end,
+		function() local ic = Sel(); return ic and ic.kind ~= "racial"; end);
+	IStep("Cooldown", "manualCd", 1, 0, 600, function(v) return v <= 0 and "as the game tells" or Sec(v); end,
+		function() local ic = Sel(); return ic and ic.kind == "racial"; end);
+
+	Section(g, "Look");
+	IStep("Size", "size", 2, 16, 128, Int);
+	IStep("Opacity", "alpha", 0.05, 0.1, 1, Pct);
+	IStep("On cooldown", "waitAlpha", 0.05, 0, 1, function(v) return Pct(v) .. " of that"; end);
+	ICheck("Grey on cooldown", "desat", "Its picture in grey while it comes back");
+	ICheck("Shade", "sweep", "A dark shade over it, shrinking as it comes back");
+	ICheck("Cooldown text", "cdText", "The seconds until it's ready");
+	ICheck("Duration text", "durText", "The seconds it has left while it's up");
+	ICheck("Duration bar", "durBar", "A bar under it, emptying as it runs out");
+	ICheck("Lit while up", "activeGlow", "Its border in the glow colour while it's up");
+	ICheck("Flash when ready", "readyFlash", "A flash as it comes off cooldown");
+	ICheck("Border", "border", "A thin edge round it");
+	ICheck("Name", "label", "Its name under it");
+	ICheck("Tenths", "decimals", "Tenths of a second under 3 seconds");
+	IStep("Text size", "textSize", 1, 8, 48, Int);
+	IChoice("Text at", "textAt", { { "center", "Middle", 60 }, { "bottom", "Bottom", 60 }, { "top", "Above", 60 } });
+	IColor("Cooldown text", "cdColor");
+	IColor("Duration text", "durColor");
+	IColor("Duration bar", "barColor");
+	IColor("Glow", "glowColor");
+	IColor("Border", "borderColor");
+
+	-- its sound as it comes off cooldown: file names as on the Sounds page
+	local srow = Row(g, "Ready sound", Has, 22);
+	local box = CreateFrame("EditBox", nil, srow);
+	if box.SetAutoFocus then
+		box:SetAutoFocus(false);
+	end
+	if box.SetMaxLetters then
+		box:SetMaxLetters(255);
+	end
+	if box.SetFontObject and GameFontHighlightSmall then
+		box:SetFontObject(GameFontHighlightSmall);
+	end
+	box:SetWidth(230);
+	box:SetHeight(18);
+	box:SetPoint("LEFT", srow, "LEFT", CX, 0);
+	box:SetBackdrop(FLAT);
+	box:SetBackdropColor(0.05, 0.05, 0.08, 0.95);
+	box:SetBackdropBorderColor(0.35, 0.35, 0.45, 1);
+	if box.SetTextInsets then
+		box:SetTextInsets(5, 5, 0, 0);
+	end
+	local function SaveSound()
+		local ic = Sel();
+		if ic and box.dirty then
+			box.dirty = false;
+			ic.sound = string.gsub(box:GetText() or "", "^%s*(.-)%s*$", "%1");
+			Done();
+		end
+	end
+	box:SetScript("OnTextChanged", function() if box.typing then box.dirty = true; end end);
+	box:SetScript("OnEditFocusGained", function() box.typing = true; box:SetBackdropBorderColor(0.75, 0.55, 1, 1); end);
+	box:SetScript("OnEditFocusLost", function() box.typing = false; box:SetBackdropBorderColor(0.35, 0.35, 0.45, 1); SaveSound(); end);
+	box:SetScript("OnEnterPressed", function()
+		if box.ClearFocus then
+			box:ClearFocus();
+		end
+		box.typing = false;
+		SaveSound();
+	end);
+	box:SetScript("OnEscapePressed", function()
+		box.dirty, box.typing = false, false;
+		local ic = Sel();
+		box:SetText(ic and ic.sound or "");
+		if box.ClearFocus then
+			box:ClearFocus();
+		end
+	end);
+	srow.box = box;
+	srow.test = Button(srow, "Test", 40, 18, function()
+		SaveSound();
+		local ic = Sel();
+		if ic and ic.sound and ic.sound ~= "" and LW.Sounds then
+			LW.Sounds.Play("icon:" .. tostring(ic.key), ic.sound, true);
+		end
+	end);
+	srow.test:SetPoint("LEFT", srow, "LEFT", CX + 236, 0);
+	table.insert(g.refreshers, function()
+		local ic = Sel();
+		if not box.typing then
+			box:SetText(ic and ic.sound or "");
+			box.dirty = false;
+		end
+	end);
+	ui.iconSound = srow;
+
+	Actions(g, "This icon", Has, {
+		{ "Put it back in its place", function()
+			local ic, i = Sel();
+			if ic then
+				ic.pos = nil;
+				IC().Place(i);
+			end
+		end },
+		{ "Its look as it came", function()
+			local _, i = Sel();
+			if i then
+				IC().ResetLook(i);
+				Done();
+			end
+		end },
+		{ "Copy its look to every icon", function()
+			local _, i = Sel();
+			if i then
+				IC().CopyLook(i);
+				Done();
+			end
+		end },
+	});
+	Actions(g, "Every icon", function() return getn(All()) > 0; end, { { "Remove every icon", function()
+		Confirm("Every icon is removed. This can't be undone.", "Remove them all", function()
+			for i = getn(All()), 1, -1 do
+				IC().Remove(i);
+			end
+			Done();
+			Layout(g);
+		end);
+	end } });
+
+	Scrolls(g, -(H - TOP - 10 - 10), 6);
+	table.insert(g.refreshers, function() Layout(g); end);
+end
+
+local function Build()
+	win = CreateFrame("Frame", "LairWatchSettings", UIParent);
+	O.window = win;
+	win:SetWidth(W);
+	win:SetHeight(H);
+	win:SetFrameStrata("DIALOG");
+	win:SetBackdrop(BACKDROP);
+	win:SetBackdropColor(0.05, 0.05, 0.07, 0.96);
+	win:SetBackdropBorderColor(0.5, 0.5, 0.6, 1);
+	win:EnableMouse(true);
+	win:SetMovable(true);
+	win:SetClampedToScreen(true);
+	win:RegisterForDrag("LeftButton");
+	win:SetScript("OnDragStart", function(self) self:StartMoving(); end);
+	win:SetScript("OnDragStop", function(self)
+		self:StopMovingOrSizing();
+		local _, db = LW.Settings();
+		if db then
+			local point, _, rel, x, y = self:GetPoint(1);
+			db.optionsPos = { point, rel, x, y };
+		end
+	end);
+	local _, db = LW.Settings();
+	local p = db and db.optionsPos;
+	if p and p[1] then
+		win:SetPoint(p[1], UIParent, p[2] or p[1], p[3] or 0, p[4] or 0);
+	else
+		win:SetPoint("CENTER", UIParent, "CENTER", 0, 30);
+	end
+	if UISpecialFrames then
+		table.insert(UISpecialFrames, "LairWatchSettings");
+	end
+	-- over the game's own screens (the level-up cards), where the game can
+	if type(AZS_SetOnTopOfScreens) == "function" then
+		pcall(AZS_SetOnTopOfScreens, "LairWatchSettings", true);
+	end
+	BuildHeader();
+	BuildNav();
+	BuildList();
+	BuildPanel();
+	BuildGeneral();
+	BuildAll();
+	BuildGuardians();
+	BuildSounds();
+	BuildIcons();
+	-- the texts that change on their own, four times a second
+	local acc = 0;
+	win:SetScript("OnUpdate", function(_, elapsed)
+		acc = acc + (elapsed or 0);
+		if acc < 0.25 then
+			return;
+		end
+		acc = 0;
+		O.Live();
+	end);
+end
+
+function O.Live()
+	local live = (page == "general" and ui.general.live) or (page == "all" and ui.all.live)
+		or (page == "guardians" and ui.guardians.live) or (page == "sounds" and ui.sounds.live)
+		or (page == "icons" and ui.icons.live)
+		or (selected and ui.panel.live) or {};
+	for i = 1, getn(live) do
+		live[i]();
+	end
+	if ui.list:IsShown() and ui.paint then
+		ui.paint();
+	end
+end
+
+local HEADINGS = {
+	general = { ICONS.general, "General", "Settings for the addon as a whole." },
+	all = { ICONS.all, "All telegraphs", "Change many at once; then set any one differently on its own page." },
+	guardians = { ICONS.guardians, "Guardians", "The spawn timers, the next guardian's timer, the pointer, its marks and the arrival line." },
+	sounds = { ICONS.sounds, "Sounds", "A sound of your own for any skill, every class's, played as it goes off." },
+	icons = { ICONS.icons, "Icons", "Icons on the screen for your skills' and racials' cooldowns and durations." },
+};
+
+-- Shows page `p`: General, All telegraphs, Guardians, or a class's telegraphs with the one chosen
+-- there last selected.
+ShowPage = function(p)
+	local _, db = LW.Settings();
+	db = db or {};
+	db.ui = type(db.ui) == "table" and db.ui or {};
+	db.ui.sel = type(db.ui.sel) == "table" and db.ui.sel or {};
+	if not (HEADINGS[p] or CLASS_NAMES[p]) then
+		p = "general";
+	end
+	page = p;
+	O.current = p;
+	db.ui.page = p;
+	for _, panel in ipairs(O.panels) do
+		panel:Hide();
+	end
+	if HEADINGS[p] then
+		ui.list:Hide();
+		ui.panel:Hide();
+		local h = HEADINGS[p];
+		ui.pageIcon:SetTexture(h[1]);
+		ui.pageTitle:SetText(h[2]);
+		ui.pageTitle:SetTextColor(1, 0.82, 0);
+		ui.pageSub:SetText(h[3]);
+		ui.pageNote:SetText("");
+		selected = nil;
+		local panel = ui[p];
+		panel.offset = 0;
+		panel:Show();
+		Layout(panel);
+	else
+		ui.list:Show();
+		local defs = PageDefs(p);
+		local c = ClassColor(p);
+		local myClass = HeroClass();
+		ui.pageIcon:SetTexture(ClassIcon(p));
+		ui.pageTitle:SetText(CLASS_NAMES[p]);
+		ui.pageTitle:SetTextColor(c[1], c[2], c[3]);
+		local sub = string.format("%d telegraphs.", getn(defs));
+		if p == myClass then
+			sub = sub .. " You're playing this class.";
+		else
+			sub = sub .. string.format(" They show when you play %s.", CLASS_NAMES[p]);
+		end
+		ui.pageSub:SetText(sub);
+		ui.pageNote:SetText(Cfg() and not Cfg().tele and "Telegraphs are off: turn them on on the General page." or "");
+		Populate();
+		local want = db.ui.sel[p];
+		selected = defs[1];
+		for i = 1, getn(defs) do
+			if defs[i].id == want then
+				selected = defs[i];
+			end
+		end
+		if selected then
+			ui.panel:Show();
+			ui.panel.offset = 0;
+			Layout(ui.panel);
+		else
+			ui.panel:Hide();
+		end
+	end
+	Refresh();
+	O.Live();
+end
+O.Show = function(p)
+	if not win then
+		Build();
+	end
+	win:Show();
+	ShowPage(p);
+end
+
+-- The page it opens on: the one you had open, while this game runs.
+local function StartPage()
+	return page or "general";
+end
+
+function LW.ToggleOptions()
+	if not win then
+		Build();
+		win:Show();
+		if TL() and TL().Refresh then
+			TL().Refresh(GetTime());
+		end
+		ShowPage(StartPage());
+	elseif win:IsShown() then
+		win:Hide();
+	else
+		-- a question left open when the window closed isn't asked again
+		if ui.confirm then
+			ui.confirm:Hide();
+		end
+		win:Show();
+		ShowPage(StartPage());
+	end
+end
+
+-- Opens the window on your class's telegraphs (/lairs tele).
+function LW.OpenTelegraphs()
+	if TL() and TL().Refresh then
+		TL().Refresh(GetTime());
+	end
+	O.Show(HeroClass() or "WARRIOR");
+end
+
+-- ─── the minimap button: a compass ───────────────────────────────────────────────────────────
+
+function O.PlaceButton()
+	local b = O.button;
+	local cfg = Cfg();
+	if not (b and cfg) then
+		return;
+	end
+	if cfg.minimap then
+		b:Show();
+	else
+		b:Hide();
+	end
+	local a = (cfg.minimapAngle or 205) * PI / 180;
+	local r = (Minimap:GetWidth() or 140) / 2 + 10;
+	b:ClearAllPoints();
+	b:SetPoint("CENTER", Minimap, "CENTER", r * math.cos(a), r * math.sin(a));
+end
+
+local function MakeButton()
+	if O.button or not Minimap then
+		return;
+	end
+	local b = CreateFrame("Button", "LairWatchMinimapButton", Minimap);
+	O.button = b;
+	b:SetWidth(31);
+	b:SetHeight(31);
+	b:SetFrameStrata("MEDIUM");
+	b:SetFrameLevel((Minimap:GetFrameLevel() or 0) + 10);
+	b:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight");
+	local ic = b:CreateTexture(nil, "BACKGROUND");
+	ic:SetTexture(ICONS.addon);
+	ic:SetWidth(20);
+	ic:SetHeight(20);
+	ic:SetPoint("TOPLEFT", b, "TOPLEFT", 6, -5);
+	local border = b:CreateTexture(nil, "OVERLAY");
+	border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder");
+	border:SetWidth(53);
+	border:SetHeight(53);
+	border:SetPoint("TOPLEFT", b, "TOPLEFT", 0, 0);
+	b:RegisterForClicks("LeftButtonUp", "RightButtonUp");
+	b:RegisterForDrag("LeftButton");
+	b:SetScript("OnClick", function(_, which)
+		if which == "RightButton" then
+			local cfg = Cfg();
+			if cfg then
+				cfg.enabled = not cfg.enabled;
+				LW.Print(cfg.enabled and "on." or "off: right-click the compass again to turn it back on.");
+				O.Refresh();
+			end
+		else
+			LW.ToggleOptions();
+		end
+	end);
+	b:SetScript("OnDragStart", function()
+		b:SetScript("OnUpdate", function()
+			local cfg = Cfg();
+			local x, y = GetCursorPosition();
+			local sc = Minimap:GetEffectiveScale() or 1;
+			local cx, cy = Minimap:GetCenter();
+			if cfg and x and cx then
+				cfg.minimapAngle = math.atan2(y / sc - cy, x / sc - cx) * 180 / PI;
+				O.PlaceButton();
+			end
+		end);
+	end);
+	b:SetScript("OnDragStop", function()
+		b:SetScript("OnUpdate", nil);
+	end);
+	b:SetScript("OnEnter", function()
+		GameTooltip:SetOwner(b, "ANCHOR_LEFT");
+		GameTooltip:AddLine("Lair Watch");
+		GameTooltip:AddLine("Left-click: settings", 1, 1, 1);
+		GameTooltip:AddLine("Right-click: everything on or off", 1, 1, 1);
+		GameTooltip:AddLine("Drag: move this button", 1, 1, 1);
+		GameTooltip:Show();
+	end);
+	b:SetScript("OnLeave", function()
+		GameTooltip:Hide();
+	end);
+	O.PlaceButton();
+end
+
+-- LairWatch.lua calls this once the saved settings are in.
+function LW.OnSettingsLoaded()
+	MakeButton();
+	if LW.PlacePointer then
+		LW.PlacePointer();
+	end
+	if LW.PlaceTimer then
+		LW.PlaceTimer();
+	end
+	if LW.portals then
+		LW.portals.Place();
+	end
+	if LW.chests then
+		LW.chests.Place();
+	end
+	if LW.icons then
+		LW.icons.Load();
+	end
+	Changed();
+end

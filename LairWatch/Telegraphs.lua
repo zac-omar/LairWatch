@@ -1,0 +1,1495 @@
+-- LairWatch: telegraphs for your own skills, set bonuses and jewelry (the effects in TeleData.lua).
+--
+-- A port of the first game's telegraph addon to AZ Reborn: the same shapes, modes and settings, drawn
+-- with LairWatch's own frames (Draw.lua: D.TelCircle, D.TelCone, D.TelSpot, D.TelBurst). What it reads,
+-- all through the official addon API, nothing else:
+--   * AZS_SPELLS (+ AZS_SPELLS_AT / AZS_SPELLS_UPDATED): your spells, their ranks and cooldowns. A
+--     cooldown that starts over is a cast (the first addon's tracker, ported as it was).
+--   * the talent build CVar (azsTalents<CLASS>, AZS_TALENT_BUILD / AZS_TALENT_TREES), AZS_ARMOR (set
+--     bonuses), AZS_GEAR (legendary jewelry), AZS_RUNSTATS.area (the area stat).
+--   * AZS_BUFFS: a shield that goes before its time broke.
+--   * COMBAT_LOG_EVENT_UNFILTERED: your hits, ticks, heals and kills (where an enemy burst goes off),
+--     placed with AZS_ApiWorld.UnitPlace / AZS_UnitWorldPosition.
+--   * AZS_UnitWorldPosition("player"): where you stand and face; AZS_WorldUnits(0): the nearest enemy.
+-- It reads no memory, patches nothing and sends nothing to the server.
+
+LairWatch = LairWatch or {};
+local LW = LairWatch;
+local D = LW.draw;
+local TL = {};
+LW.tele = TL;
+
+local sqrt, cos, sin, abs, min, max, floor = math.sqrt, math.cos, math.sin, math.abs, math.min, math.max, math.floor;
+local PI = math.pi;
+local getn = table.getn;
+
+-- ─── the effects ──────────────────────────────────────────────────────────────────────────────
+
+local DATA = LW.TELE_DATA or { defs = {} };
+TL.defs = DATA.defs or {};
+TL.byId = {};
+for i = 1, getn(TL.defs) do
+	TL.byId[TL.defs[i].id] = TL.defs[i];
+end
+
+-- Every telegraph's settings, as the first addon had them (its COMMON). length: a size of your own
+-- (0: the effect's own, grown by your talents, sets, jewelry and area stat); angle: a cone's width.
+local COMMON = {
+	enabled = true, mode = "cooldown", flash = 0.6, line = { 1, 1, 1, 0.8 }, fill = { 1, 1, 1, 0.15 },
+	width = 2, glow = false, strip = 3, length = 0, most = 0, angle = 90,
+	cdFill = false, durFill = false, uptime = false,
+	lineOn = true, fillOn = false, areaOn = false, frontOn = false, pulseOn = false,
+};
+TL.COMMON = COMMON;
+-- The look: what Copy look hands to every other telegraph.
+local LOOK = { "line", "fill", "width", "glow", "strip", "lineOn", "fillOn", "areaOn", "frontOn", "pulseOn" };
+TL.LOOK = LOOK;
+
+local function Copy(v)
+	if type(v) ~= "table" then
+		return v;
+	end
+	local t = {};
+	for k, x in pairs(v) do
+		t[k] = x;
+	end
+	return t;
+end
+
+-- A telegraph's own defaults: a plain ring or cone, its line only (no fill, glow, cast pulse,
+-- cooldown or duration fill), coloured by what it is: its school where its name or text gives
+-- one (fire, frost, shadow...), otherwise its class's colour. Casts and bursts flash; a burst
+-- that goes off on every kill or tick shows at most 6 at once, so a big pull stays readable.
+local CLASS_RGB = {
+	WARRIOR = { 0.78, 0.61, 0.43 }, PALADIN = { 0.96, 0.55, 0.73 }, HUNTER = { 0.67, 0.83, 0.45 },
+	ROGUE = { 1, 0.96, 0.41 }, PRIEST = { 1, 1, 1 }, SHAMAN = { 0.2, 0.55, 1 },
+	MAGE = { 0.41, 0.8, 0.94 }, WARLOCK = { 0.58, 0.51, 0.79 }, DRUID = { 1, 0.49, 0.04 },
+	MONK = { 0, 1, 0.6 }, DEATHKNIGHT = { 0.9, 0.2, 0.3 }, DEMONHUNTER = { 0.7, 0.3, 0.85 },
+};
+TL.CLASS_RGB = CLASS_RGB;
+local SCHOOL_RGB = {
+	fire = { 1, 0.55, 0.2 }, frost = { 0.55, 0.85, 1 }, shadow = { 0.7, 0.45, 1 }, holy = { 1, 0.88, 0.45 },
+	nature = { 0.45, 1, 0.45 }, arcane = { 1, 0.5, 0.95 }, fel = { 0.6, 1, 0.2 }, blood = { 1, 0.3, 0.3 },
+};
+-- First match wins, on the name, then the description.
+local SCHOOLS = {
+	{ "shadow", { "pendant of the plague", "shadowflame" } },
+	{ "arcane", { "moonfire", "starfire" } },
+	{ "holy", { "hammer of the righteous" } },
+	{ "fel", { "fel", "chaos", "eye beam", "immolation aura", "spirit bomb", "void ray" } },
+	{ "fire", { "fire", "flame", "inferno", "pyro", "cinder", "immolat", "hellfire", "conflagrate",
+		"dragon's breath", "blast wave", "explosive", "burn" } },
+	{ "frost", { "frost", " ice", "ice ", "cold", "blizzard", "freez", "shatter" } },
+	{ "shadow", { "shadow", "mind", "psychic", "plague", "corruption", "devouring", "void", "seed of", "soul" } },
+	{ "holy", { "holy", "divine", "consecrat", "redemption", "judgement", "light", "aegis", "power word" } },
+	{ "arcane", { "arcane", "polymorph", "starfire", "spectral" } },
+	{ "blood", { "blood", "rupture", "rend", "bleed" } },
+	{ "nature", { "nature", "typhoon", "tranquility", "serpent", "toxic", "poison", "jade", "chi ", "chi-ji", "windlord", "earth" } },
+};
+local function SchoolOf(def)
+	local texts = { string.lower(def.name or ""), string.lower(def.text or "") };
+	for t = 1, 2 do
+		for i = 1, getn(SCHOOLS) do
+			local words = SCHOOLS[i][2];
+			for j = 1, getn(words) do
+				if string.find(texts[t], words[j], 1, true) then
+					return SCHOOLS[i][1];
+				end
+			end
+		end
+	end
+	return nil;
+end
+TL.SchoolOf = SchoolOf;
+
+local defaults = {};
+local function Defaults(def)
+	local d = defaults[def.id];
+	if d then
+		return d;
+	end
+	d = {};
+	for k, v in pairs(COMMON) do
+		d[k] = v;
+	end
+	local school = SchoolOf(def);
+	local c = school and SCHOOL_RGB[school] or CLASS_RGB[def.class or ""] or { 1, 1, 1 };
+	d.line = { c[1], c[2], c[3], 0.85 };
+	d.fill = { c[1], c[2], c[3], 0.15 };
+	if def.shape == "circle" or def.shape == "cone" then
+		d.mode = "cast";
+	end
+	if def.shape == "burst" then
+		d.flash = 0.5;
+		if def.on == "kill" or def.on == "tick" or def.on == "hit" then
+			d.most = 6;
+		end
+	end
+	defaults[def.id] = d;
+	return d;
+end
+TL.Defaults = Defaults;
+
+-- ─── saved settings (LairWatchDB.tele) ────────────────────────────────────────────────────────
+
+local SV;           -- LairWatchDB.tele: { hidden, aim, areaStat, t = { [id] = { overrides } } }
+local ST = {};      -- id -> the settings table (its overrides, falling back to its defaults)
+
+local function Saved()
+	if not SV then
+		LairWatchDB = LairWatchDB or {};
+		TL.Load(LairWatchDB);
+	end
+	return SV;
+end
+TL.Saved = Saved;
+
+function TL.Load(db)
+	local t = type(db.tele) == "table" and db.tele or {};
+	db.tele = t;
+	t.t = type(t.t) == "table" and t.t or {};
+	-- 1.13: cones read the wrong value for your facing before, so everyone starts on Auto once
+	if t.aim ~= "facing" and t.aim ~= "nearest" and t.aim ~= "auto" or not t.aim13 then
+		t.aim, t.aim13 = "auto", true;
+	end
+	if t.areaStat == nil then
+		t.areaStat = true;
+	end
+	t.hidden = t.hidden and true or false;
+	-- 1.12: every telegraph starts as a plain ring or cone; drop what 1.11 saved of the old look
+	-- (fills, pulses, cooldown and duration fills) once, so the new defaults show.
+	if (tonumber(t.v) or 1) < 2 then
+		for _, own in pairs(t.t) do
+			if type(own) == "table" then
+				own.fillOn, own.glow, own.areaOn, own.frontOn, own.pulseOn = nil, nil, nil, nil, nil;
+				own.cdFill, own.durFill, own.uptime, own.line, own.fill = nil, nil, nil, nil, nil;
+			end
+		end
+		t.v = 2;
+	end
+	SV, ST = t, {};
+	TL.sv = t;
+end
+
+-- The settings of one telegraph: change a key on it and it's saved.
+function TL.Settings(def)
+	local st = ST[def.id];
+	if st then
+		return st;
+	end
+	local sv = Saved().t;
+	local own = type(sv[def.id]) == "table" and sv[def.id] or {};
+	sv[def.id] = own;
+	st = setmetatable(own, { __index = Defaults(def) });
+	ST[def.id] = st;
+	return st;
+end
+local Settings = TL.Settings;
+
+-- A colour of its own to edit (a default colour is shared, so it's copied first).
+function TL.Color(def, key)
+	local st = Settings(def);
+	local c = rawget(st, key);
+	if type(c) ~= "table" then
+		local d = Defaults(def)[key];
+		c = { d[1], d[2], d[3], d[4] or 1 };
+		st[key] = c;
+	end
+	return c;
+end
+
+-- Back to its defaults.
+function TL.Reset(def)
+	local st = Settings(def);
+	for k in pairs(st) do
+		st[k] = nil;
+	end
+end
+
+function TL.ResetAll()
+	for i = 1, getn(TL.defs) do
+		TL.Reset(TL.defs[i]);
+	end
+	local sv = Saved();
+	sv.hidden, sv.aim, sv.areaStat = false, "auto", true;
+end
+
+-- Its look (colours, width, parts) onto every other telegraph.
+function TL.CopyLook(def)
+	local from = Settings(def);
+	for i = 1, getn(TL.defs) do
+		local d = TL.defs[i];
+		if d ~= def then
+			local st = Settings(d);
+			for _, k in ipairs(LOOK) do
+				st[k] = Copy(from[k]);
+			end
+		end
+	end
+end
+
+-- ─── what your hero has ───────────────────────────────────────────────────────────────────────
+
+local have = {          -- read again about once a second
+	spells = {},         -- spell key -> its AZS_SPELLS row (rank above 0)
+	talents = {},        -- talent key -> rank
+	sets = {},           -- the set bonus texts that are on
+	gear = {},           -- AZS_GEAR rows
+	area = 1,            -- the area stat, as a factor
+	at = -10,
+};
+TL.have = have;
+local owned = {};       -- the defs your hero has
+TL.owned = owned;
+local needLog = false;  -- an owned def reads the combat log
+
+local function HeroClass()
+	if type(UnitClass) ~= "function" then
+		return nil;
+	end
+	local _, c = UnitClass("player");
+	return c and string.upper(c);
+end
+TL.HeroClass = HeroClass;
+
+local function ReadTalents(class)
+	local t = have.talents;
+	for k in pairs(t) do
+		t[k] = nil;
+	end
+	if not class or type(GetCVar) ~= "function" then
+		return;
+	end
+	if type(RegisterCVar) == "function" then
+		pcall(RegisterCVar, "azsTalents" .. class, "");
+	end
+	local ok, build = pcall(GetCVar, "azsTalents" .. class);
+	build = ok and type(build) == "string" and build or "";
+	if build == "" then
+		return;
+	end
+	local trees = type(AZS_TALENT_TREES) == "table" and AZS_TALENT_TREES[class];
+	local codec = type(AZS_TALENT_BUILD) == "table" and AZS_TALENT_BUILD.parse;
+	if type(trees) == "table" and type(codec) == "function" then
+		local okp, ranks = pcall(codec, class, build);
+		if okp and type(ranks) == "table" then
+			for i, tree in ipairs(trees) do
+				local list = ranks[i] or {};
+				for j, talent in ipairs(tree) do
+					local key = type(talent) == "table" and talent.key or talent;
+					if key and (tonumber(list[j]) or 0) > 0 then
+						t[key] = tonumber(list[j]);
+					end
+				end
+			end
+			return;
+		end
+	end
+	-- without the game's own reader: its two shapes, "v1.<hubs>.<rank><key>,..." and "123-456-789"
+	if string.sub(build, 1, 3) == "v1." then
+		local entries = string.match(build, "^v1%.[01]*%.(.*)$") or "";
+		for entry in string.gmatch(entries .. ",", "([^,]*),") do
+			local rank, key = string.match(entry, "^([1-9])([A-Za-z0-9_.:%-]+)$");
+			if key then
+				t[key] = tonumber(rank);
+			end
+		end
+	elseif type(trees) == "table" then
+		local i = 0;
+		for part in string.gmatch(build, "[^%-]+") do
+			i = i + 1;
+			local tree = trees[i];
+			for j = 1, (type(tree) == "table" and getn(tree) or 0) do
+				local talent = tree[j];
+				local key = type(talent) == "table" and talent.key or talent;
+				local r = tonumber(string.sub(part, j, j)) or 0;
+				if key and r > 0 then
+					t[key] = r;
+				end
+			end
+		end
+	end
+end
+
+-- The set bonuses that are on: a set's text counts once you wear as many pieces as it asks.
+local function ReadSets()
+	local s = have.sets;
+	for i = getn(s), 1, -1 do
+		s[i] = nil;
+	end
+	local armor = AZS_ARMOR;
+	if type(armor) ~= "table" then
+		return;
+	end
+	for i = 1, getn(armor) do
+		local a = armor[i];
+		if type(a) == "table" then
+			local n = tonumber(a.setCount) or 0;
+			if a.setTwo and a.setTwo ~= "" then
+				table.insert(s, { text = tostring(a.setTwo), n = n });
+			end
+			if a.setFour and a.setFour ~= "" then
+				table.insert(s, { text = tostring(a.setFour), n = n });
+			end
+		end
+	end
+end
+
+local function SetOn(pattern, pieces)
+	local s = have.sets;
+	for i = 1, getn(s) do
+		local e = s[i];
+		if e.n >= (pieces or 0) and string.find(e.text, pattern) then
+			return true;
+		end
+	end
+	return false;
+end
+
+local function LegendOn(key, lname, spell)
+	local g = have.gear;
+	for i = 1, getn(g) do
+		local e = g[i];
+		if type(e) == "table" then
+			if key and e.bonus == key then
+				return true;
+			end
+			if lname and e.name == lname and (not spell or have.spells[spell]) then
+				return true;
+			end
+		end
+	end
+	return false;
+end
+
+local function Owns(own)
+	if type(own) ~= "table" then
+		return false;
+	end
+	if own.talent then
+		return (have.talents[own.talent] or 0) > 0;
+	elseif own.set then
+		return SetOn(own.set, own.pieces);
+	elseif own.legend then
+		return LegendOn(own.legend, own.lname, own.spell);
+	elseif own.spell then
+		return have.spells[own.spell] ~= nil;
+	end
+	return false;
+end
+
+-- How much bigger your talents, sets and jewelry make it (1: as it comes).
+local function Grow(def)
+	local g = def.grow;
+	if not g then
+		return 1;
+	end
+	local f = 1;
+	for i = 1, getn(g) do
+		local e = g[i];
+		if e.talent then
+			f = f + (e.per or 0) * (have.talents[e.talent] or 0);
+		elseif e.set then
+			if SetOn(e.set, e.pieces) then
+				f = f + (e.add or 0);
+			end
+		elseif e.legend then
+			if LegendOn(e.legend, e.lname, e.spell) then
+				f = f + (e.add or 0);
+			end
+		end
+	end
+	return f;
+end
+
+-- The area stat ("+12%") as a factor.
+local function ReadArea()
+	local rs = AZS_RUNSTATS;
+	local v = type(rs) == "table" and rs.area;
+	if v == nil then
+		return 1;
+	end
+	local n = tonumber(v) or tonumber((string.gsub(tostring(v), "[^%d%.%-]", "")));
+	if not n then
+		return 1;
+	end
+	return max(0.1, 1 + n / 100);
+end
+
+local function Refresh(now)
+	have.at = now;
+	local sp = have.spells;
+	for k in pairs(sp) do
+		sp[k] = nil;
+	end
+	local list = AZS_SPELLS;
+	if type(list) == "table" then
+		for i = 1, getn(list) do
+			local s = list[i];
+			if type(s) == "table" and s.key and (tonumber(s.rank) or 1) > 0 then
+				sp[tostring(s.key)] = s;
+			end
+		end
+	end
+	ReadTalents(HeroClass());
+	ReadSets();
+	have.gear = type(AZS_GEAR) == "table" and AZS_GEAR or {};
+	have.area = ReadArea();
+	for i = getn(owned), 1, -1 do
+		owned[i] = nil;
+	end
+	needLog = false;
+	for i = 1, getn(TL.defs) do
+		local def = TL.defs[i];
+		local yes;
+		if def.own then
+			yes = Owns(def.own);
+		else
+			yes = def.spell and sp[def.spell] ~= nil;
+		end
+		if yes then
+			table.insert(owned, def);
+			if def.on == "hit" or def.on == "tick" or def.on == "kill" or def.on == "heal" then
+				needLog = true;
+			end
+			def.grown = Grow(def);
+			local f = def.follows;
+			if type(f) == "table" then
+				def.followNow = false;
+				for j = 1, getn(f) do
+					if SetOn(f[j].set, f[j].pieces) then
+						def.followNow = true;
+					end
+				end
+			else
+				def.followNow = f and true or false;
+			end
+		end
+	end
+	if TL.Sweep then
+		TL.Sweep(now);
+	end
+	if TL.WatchCasts then
+		TL.WatchCasts();
+	end
+	local cfg = LW.Settings and LW.Settings();
+	if TL.Listen then
+		TL.Listen(needLog and cfg and cfg.tele and not Saved().hidden);
+	end
+end
+TL.Refresh = Refresh;
+
+-- Its size now, in yards.
+local function SizeOf(def, st)
+	local L = tonumber(st.length) or 0;
+	if L > 0 then
+		return min(100, L);
+	end
+	local s = (def.size or 8) * (def.grown or 1);
+	if Saved().areaStat then
+		s = s * have.area;
+	end
+	return min(100, s);
+end
+TL.SizeOf = SizeOf;
+
+-- ─── the clock: it stands still while the run does (level-up choices, pauses) ───────────────────
+
+local clock, lastNow = 0, nil;
+local function Playing()
+	return type(AZS_GetPhase) == "function" and AZS_GetPhase() == "playing";
+end
+
+-- ─── your hero: where it stood lately (a ground spell goes down where you stood as it went off) ─
+
+local trail = { n = 0, i = 0 };
+local TRAIL = 80;
+local hero = { x = nil, y = nil, z = nil, h = 0 };
+TL.hero = hero;
+
+-- Which way you face, in radians (0 north, as GetPlayerFacing). AZS_UnitWorldPosition's 4th value
+-- is the unit's height, not its facing. GetPlayerFacing first (the game's own API reads it so),
+-- then AZS_RUN.pf; the compat file's stand-in GetPlayerFacing only ever says 0, so a 0 that never
+-- changes gives way to the way you last walked.
+local face = { real = false, pfReal = false, mx = nil, my = nil, walk = nil };
+local function HeroFacing()
+	local f = type(GetPlayerFacing) == "function" and tonumber(GetPlayerFacing()) or nil;
+	if f and f ~= 0 then
+		face.real = true;
+	end
+	if f and face.real then
+		return f;
+	end
+	local pf = type(AZS_RUN) == "table" and tonumber(AZS_RUN.pf) or nil;
+	if pf and pf ~= 0 then
+		face.pfReal = true;
+	end
+	if pf and face.pfReal then
+		return pf;
+	end
+	return face.walk or f or pf or 0;
+end
+
+local function ReadHero(now)
+	hero.x, hero.y, hero.z = nil, nil, nil;
+	if type(AZS_UnitWorldPosition) == "function" then
+		local x, y, z = AZS_UnitWorldPosition("player");
+		hero.x, hero.y, hero.z = tonumber(x), tonumber(y), tonumber(z);
+	end
+	if not (hero.x and hero.y) and LW.ReadHero and LW.ReadHero() then
+		local s = LW.state.hero;
+		hero.x, hero.y, hero.z = s.x, s.y, s.z;
+	end
+	if not (hero.x and hero.y) then
+		return false;
+	end
+	hero.z = hero.z or 0;
+	-- the way you walk (for a client with no facing of its own)
+	if not face.mx then
+		face.mx, face.my = hero.x, hero.y;
+	else
+		local dx, dy = hero.x - face.mx, hero.y - face.my;
+		if dx * dx + dy * dy > 0.36 then
+			face.walk = math.atan2(dy, dx);
+			face.mx, face.my = hero.x, hero.y;
+		end
+	end
+	hero.h = HeroFacing();
+	local last = trail[trail.i];
+	if not last or now - last.t >= 0.05 then
+		trail.i = trail.i % TRAIL + 1;
+		local e = trail[trail.i] or {};
+		trail[trail.i] = e;
+		e.t, e.x, e.y, e.z = now, hero.x, hero.y, hero.z;
+		trail.n = min(TRAIL, trail.n + 1);
+	end
+	return true;
+end
+
+-- Where you stood at `at` (the nearest place kept).
+local function HeroAt(at)
+	local best, bd;
+	for k = 1, trail.n do
+		local e = trail[k];
+		local d = abs(e.t - at);
+		if not bd or d < bd then
+			best, bd = e, d;
+		end
+	end
+	if best then
+		return best.x, best.y, best.z;
+	end
+	return hero.x, hero.y, hero.z;
+end
+
+-- ─── cooldowns: the first addon's tracker (Core.lua UpdateCooldowns), as it was ─────────────────
+
+local cds = {};         -- spell key -> { left, max, castAt, sureAt, up, down, lineCd, lineAt, armed, guessed, waits }
+TL.cds = cds;
+local lastLine, lastRun;
+local casts = {};       -- spell key -> the last cast handed on (OnCast)
+
+local OnCast;           -- below
+
+local EMPTY, SEEN = {}, {};
+local function UpdateCooldowns(now, dt, playing)
+	local run = type(AZS_ZONE) == "table" and AZS_ZONE.run or nil;
+	if run ~= lastRun then
+		lastRun = run;
+		for k in pairs(cds) do
+			cds[k] = nil;
+		end
+		lastLine = nil;
+		TL.NewRun();
+	end
+	local stamp = AZS_SPELLS_AT or AZS_SPELLS_UPDATED;
+	if stamp and stamp ~= lastLine then
+		lastLine = stamp;
+		local list = type(AZS_SPELLS) == "table" and AZS_SPELLS or EMPTY;
+		local seen = SEEN;
+		for k in pairs(seen) do
+			seen[k] = nil;
+		end
+		-- when the line came (AZS_SPELLS_AT is GetTime() as it came)
+		local came = tonumber(stamp) or now;
+		if came > now + 1 or came < now - 30 then
+			came = now;
+		end
+		for i = 1, getn(list) do
+			local e = list[i];
+			local cd, mx = tonumber(e.cd), tonumber(e.cdmax);
+			if e.key and cd and mx and mx > 0 and (tonumber(e.rank) or 1) > 0 then
+				local key = tostring(e.key);
+				seen[key] = true;
+				local c = cds[key];
+				if not c then
+					c = { up = 0, down = 0 };
+					cds[key] = c;
+				end
+				-- which way cd runs (down: time left, the usual; up: time gone); only two lines well
+				-- inside the cooldown, less than half a cooldown apart, tell
+				if c.lineCd and now - c.lineAt < 1.5 and now - c.lineAt >= 0.2 and now - c.lineAt <= 0.45 * mx - 0.2
+					and min(cd, c.lineCd) >= 0.5 and abs(cd - c.lineCd) >= 0.15 then
+					local d, t = cd - c.lineCd, now - c.lineAt;
+					if d < -0.02 and abs(-d - t) < 0.3 then
+						c.down = c.down + 1;
+					elseif d > 0.02 and abs(d - t) < 0.3 then
+						c.up = c.up + 1;
+					end
+				end
+				c.lineCd, c.lineAt = cd, now;
+				local left = cd;
+				if c.up > c.down + 3 then
+					left = mx - cd;
+				end
+				-- the time left now, not when the line came
+				left = max(0, left - max(0, now - came));
+				if c.left and left > c.left + 0.25 and left >= 0.5 * mx then
+					-- the cooldown started again: a cast (unless the local clock already called it);
+					-- it went off when the line came, less what the cooldown shows run already
+					c.sureAt = came - min(1, max(0, mx - left - max(0, now - came)));
+					if not c.castAt or now - c.castAt > max(0.4, 0.5 * mx) or c.guessed then
+						c.castAt = now;
+					end
+					c.lineCast = now;
+					if c.guessed then
+						c.waits = true;
+					end
+					c.armed, c.guessed = true, nil;
+				elseif c.guessed and left >= c.max - (now - c.guessed) - 0.5 then
+					-- the local clock's cast was right
+					c.lineCast, c.guessed = c.guessed, nil;
+					c.sureAt = came - min(1, max(0, mx - left - max(0, now - came)));
+				elseif c.guessed and now - c.guessed > 0.3 then
+					-- it wasn't: this spell waits for enemies once ready; only the line says when
+					c.waits, c.guessed = true, nil;
+					left = 0;
+				elseif c.left and c.left <= 0.05 and left < 0.5 * mx then
+					-- ready and waiting for an enemy in reach: the line's short retries don't count
+					left = 0;
+				end
+				c.left, c.max, c.seen = left, mx, now;
+			end
+		end
+		for key in pairs(cds) do
+			if not seen[key] then
+				cds[key] = nil;
+			end
+		end
+	end
+	if playing then
+		for key, c in pairs(cds) do
+			if c.left then
+				local before = c.left;
+				c.left = c.left - dt;
+				if before > 0 and c.left <= 0 and c.armed and not c.waits
+					and (not c.guessed or c.lineAt < c.guessed) then
+					-- ready after a cast: most spells go off again at once
+					c.castAt, c.guessed = now, now;
+					c.left = c.left + c.max;
+				elseif c.left < 0 then
+					c.left, c.armed = 0, false;
+				end
+			end
+		end
+	end
+	-- a cast the line shows (not one the local clock only guessed) goes on to the spots and bursts
+	for key, c in pairs(cds) do
+		if c.sureAt and c.sureAt ~= casts[key] and now - c.sureAt < 2 then
+			casts[key] = c.sureAt;
+			OnCast(key, c.sureAt, now);
+		end
+	end
+end
+
+-- ─── spots and bursts ─────────────────────────────────────────────────────────────────────────
+
+local spots = {};       -- def id -> list of { at (clock), x, y, z }
+local rings = {};       -- def id -> list of { at (clock), x, y, z }
+local lastFire = {};    -- def id -> clock of its last burst
+TL.spots, TL.rings = spots, rings;
+local MAX_RINGS = 64;
+
+local function Push(store, id, at, x, y, z, cap)
+	local list = store[id];
+	if not list then
+		list = {};
+		store[id] = list;
+	end
+	if getn(list) >= cap then
+		table.remove(list, 1);
+	end
+	table.insert(list, { at = at, x = x, y = y, z = z });
+end
+
+-- A burst of `def` at (x, y, z), at most one per its gap.
+local function Fire(def, x, y, z)
+	if not (x and y) then
+		return;
+	end
+	local gap = def.gap or 0.1;
+	local last = lastFire[def.id];
+	if last and clock - last < gap and clock >= last then
+		return;
+	end
+	lastFire[def.id] = clock;
+	Push(rings, def.id, clock, x, y, z or hero.z or 0, MAX_RINGS);
+end
+TL.Fire = Fire;
+
+-- What a cast sets off: a ground spell's spot where you stood, a burst round you.
+OnCast = function(key, at, now)
+	for i = 1, getn(owned) do
+		local def = owned[i];
+		if def.spell == key then
+			if def.shape == "ground" then
+				local x, y, z = HeroAt(at);
+				if x then
+					Push(spots, def.id, clock - max(0, now - at), x, y, z, 16);
+				end
+			elseif def.shape == "burst" and def.on == "cast" then
+				Fire(def, hero.x, hero.y, hero.z);
+			end
+		end
+	end
+end
+
+-- ─── the combat log: your hits, ticks, heals and kills ─────────────────────────────────────────
+
+local function Norm(s)
+	return string.lower((string.gsub(tostring(s or ""), "[^%w]", "")));
+end
+
+-- def.by / def.byNames (and dot / dotNames) as sets, made once.
+local function Set(def, ids, names, into)
+	local s = def[into];
+	if s == nil then
+		s = false;
+		if def[ids] or def[names] then
+			s = {};
+			for _, v in ipairs(def[ids] or {}) do
+				s[tonumber(v)] = true;
+			end
+			for _, v in ipairs(def[names] or {}) do
+				s[Norm(v)] = true;
+			end
+		end
+		def[into] = s;
+	end
+	return s;
+end
+
+local function Matches(s, id, name)
+	if not s then
+		return true;
+	end
+	return (id and s[tonumber(id)]) or (name and s[Norm(name)]) or false;
+end
+
+local lastHit = {};     -- guid -> { at, id, name }
+local dots = {};        -- guid -> { [id] = at, [normName] = at, any = at }
+local died = {};        -- guid -> when its death counted
+local DOT_KEEP = 4.5;
+TL.lastHit, TL.dots = lastHit, dots;
+
+local function Place(guid)
+	local W = AZS_ApiWorld;
+	if type(W) == "table" and type(W.UnitPlace) == "function" then
+		local ok, p = pcall(W.UnitPlace, guid);
+		if ok and type(p) == "table" and p.x and p.y then
+			return tonumber(p.x), tonumber(p.y), tonumber(p.z);
+		end
+	end
+	if type(AZS_UnitWorldPosition) == "function" then
+		local x, y, z = AZS_UnitWorldPosition(guid);
+		if x and y then
+			return tonumber(x), tonumber(y), tonumber(z);
+		end
+	end
+	return nil;
+end
+
+local function Mine(guid, flags)
+	if type(UnitGUID) == "function" and guid and guid == UnitGUID("player") then
+		return true;
+	end
+	flags = tonumber(flags);
+	return flags ~= nil and flags % 2 == 1;
+end
+
+local function Dotted(guid, set, now)
+	local d = dots[guid];
+	if not d then
+		return false;
+	end
+	if not set then
+		return d.any and now - d.any < DOT_KEEP;
+	end
+	for k in pairs(set) do
+		local t = d[k];
+		if t and now - t < DOT_KEEP then
+			return true;
+		end
+	end
+	return false;
+end
+
+local function Kill(guid, now, id, name)
+	if not guid or (died[guid] and now - died[guid] < 2) then
+		return;
+	end
+	died[guid] = now;
+	local hit = lastHit[guid];
+	if not id and hit and now - hit.at < 2 then
+		id, name = hit.id, hit.name;
+	end
+	local x, y, z;
+	for i = 1, getn(owned) do
+		local def = owned[i];
+		if def.shape == "burst" and def.on == "kill" then
+			local by = Set(def, "by", "byNames", "bySet");
+			local ok;
+			if def.dotted then
+				ok = Dotted(guid, by or nil, now);
+			else
+				ok = Matches(by, id, name);
+			end
+			if ok then
+				if not x then
+					x, y, z = Place(guid);
+				end
+				Fire(def, x, y, z);
+			end
+		end
+	end
+	lastHit[guid], dots[guid] = nil, nil;
+end
+
+local DAMAGE = { SPELL_DAMAGE = true, RANGE_DAMAGE = true, SPELL_PERIODIC_DAMAGE = true, SWING_DAMAGE = true,
+	DAMAGE_SHIELD = true, DAMAGE_SPLIT = true };
+local HEAL = { SPELL_HEAL = true, SPELL_PERIODIC_HEAL = true };
+
+
+-- Forgets enemies not hit lately (once a second, from Refresh).
+local function Sweep(now)
+	for g, h in pairs(lastHit) do
+		if now - h.at > 5 then
+			lastHit[g] = nil;
+		end
+	end
+	for g, d in pairs(dots) do
+		if not d.any or now - d.any > 6 then
+			dots[g] = nil;
+		end
+	end
+	for g, at in pairs(died) do
+		if now - at > 3 then
+			died[g] = nil;
+		end
+	end
+end
+TL.Sweep = Sweep;
+
+local function OnLog(...)
+	if not needLog then
+		return;
+	end
+	local _, sub, srcGUID, _, srcFlags, dstGUID, _, dstFlags = ...;
+	local now = GetTime();
+	if sub == "UNIT_DIED" then
+		local hit = dstGUID and lastHit[dstGUID];
+		if hit and now - hit.at < 2 then
+			Kill(dstGUID, now);
+		end
+		return;
+	end
+	if not Mine(srcGUID, srcFlags) then
+		return;
+	end
+	if sub == "PARTY_KILL" then
+		Kill(dstGUID, now);
+		return;
+	end
+	if DAMAGE[sub] then
+		local id, name, amount, overkill;
+		if sub == "SWING_DAMAGE" then
+			amount, overkill = select(9, ...);
+		else
+			id, name = select(9, ...);
+			amount, overkill = select(12, ...);
+		end
+		if not dstGUID or Mine(dstGUID, dstFlags) then
+			return;
+		end
+		local h = lastHit[dstGUID];
+		if not h then
+			h = {};
+			lastHit[dstGUID] = h;
+		end
+		h.at, h.id, h.name = now, id, name;
+		local tick = sub == "SPELL_PERIODIC_DAMAGE";
+		if tick then
+			local d = dots[dstGUID];
+			if not d then
+				d = {};
+				dots[dstGUID] = d;
+			end
+			d.any = now;
+			if id then
+				d[tonumber(id) or id] = now;
+			end
+			if name then
+				d[Norm(name)] = now;
+			end
+		end
+		local x, y, z;
+		for i = 1, getn(owned) do
+			local def = owned[i];
+			if def.shape == "burst" and (def.on == "hit" or (tick and def.on == "tick")) then
+				local by = Set(def, "by", "byNames", "bySet");
+				if Matches(by, id, name) and (not by or id or name)
+					and (not def.dot or Dotted(dstGUID, Set(def, "dot", "dotNames", "dotSet"), now)) then
+					if not x then
+						x, y, z = Place(dstGUID);
+					end
+					Fire(def, x, y, z);
+				end
+			end
+		end
+		if tonumber(overkill) and tonumber(overkill) > 0 then
+			Kill(dstGUID, now, id, name);
+		end
+	elseif HEAL[sub] then
+		for i = 1, getn(owned) do
+			local def = owned[i];
+			if def.shape == "burst" and def.on == "heal" then
+				Fire(def, hero.x, hero.y, hero.z);
+			end
+		end
+	end
+end
+TL.OnLog = OnLog;
+
+-- The combat log is read only while a telegraph you have needs it (a busy run sends a great many
+-- lines; each one read costs a call into this addon).
+local events = CreateFrame("Frame");
+local listening = false;
+function TL.Listen(on)
+	if on and not listening then
+		events:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED");
+	elseif listening and not on then
+		events:UnregisterEvent("COMBAT_LOG_EVENT_UNFILTERED");
+	end
+	listening = on and true or false;
+end
+TL.Listening = function() return listening; end
+events:SetScript("OnEvent", function(_, event, ...)
+	if event == "COMBAT_LOG_EVENT_UNFILTERED" then
+		OnLog(...);
+	end
+end);
+
+-- ─── shields: one that goes before its time broke (AZS_BUFFS) ──────────────────────────────────
+
+local shields = {};     -- def id -> { up, endsAt }
+local buffLine, buffAt;
+
+local function UpdateShields(now)
+	local stamp = AZS_BUFFS_UPDATED;
+	if stamp ~= buffLine then
+		buffLine, buffAt = stamp, now;
+	end
+	local list = type(AZS_BUFFS) == "table" and AZS_BUFFS or EMPTY;
+	for i = 1, getn(owned) do
+		local def = owned[i];
+		if def.shape == "burst" and def.on == "shield" then
+			local set = Set(def, "by", "byNames", "bySet");
+			local s = shields[def.id];
+			if not s then
+				s = {};
+				shields[def.id] = s;
+			end
+			local up, ends = false, nil;
+			for k = 1, getn(list) do
+				local b = list[k];
+				if type(b) == "table" and Matches(set, b.spell, b.name) then
+					up = true;
+					local left = tonumber(b.left);
+					if left and left > 0 and buffAt then
+						ends = buffAt + left;
+					end
+				end
+			end
+			if s.up and not up and not (s.endsAt and now > s.endsAt - 0.5) then
+				Fire(def, hero.x, hero.y, hero.z);
+			end
+			s.up = up;
+			if up then
+				s.endsAt = ends;
+			end
+		end
+	end
+end
+
+-- ─── the nearest enemy (cones aimed at it, by the Aim setting) ─────────────────────────────────
+
+local nearest = { at = -1 };
+local function NearestAngle(now)
+	if now - nearest.at >= 0.1 then
+		nearest.at = now;
+		nearest.ang = nil;
+		local units = type(AZS_WorldUnits) == "function" and AZS_WorldUnits(0);
+		if type(units) == "table" and hero.x then
+			local bd;
+			for i = 1, getn(units) do
+				local u = units[i];
+				local x, y = tonumber(u.x), tonumber(u.y);
+				if x and y and not u.player then
+					local dx, dy = x - hero.x, y - hero.y;
+					local d = dx * dx + dy * dy;
+					if not bd or d < bd then
+						bd, nearest.ang = d, math.atan2(dy, dx);
+					end
+				end
+			end
+		end
+	end
+	return nearest.ang;
+end
+
+-- ─── Test: three seconds of a telegraph as its settings have it ────────────────────────────────
+
+local preview = {};     -- def id -> when its test ends (GetTime)
+TL.preview = preview;
+
+function TL.Test(def)
+	preview[def.id] = GetTime() + 3;
+end
+
+-- ─── the drawing ──────────────────────────────────────────────────────────────────────────────
+
+local HH = {};          -- the frame round the hero
+local FH = {};          -- a frame round a ground point (built only when its shape is laid again)
+
+-- Keys for the shapes kept from frame to frame (Draw.lua D.Keep): one per telegraph and part.
+local function KeyOf(def, k)
+	local keys = def.keys;
+	if not keys then
+		keys = {};
+		def.keys = keys;
+	end
+	local key = keys[k];
+	if not key then
+		key = { def = def, k = k };
+		keys[k] = key;
+	end
+	return key;
+end
+
+-- ─── casts the hits show: when a spell really went off, and which way ───────────────────────────
+-- The game's combat text feed (AZS_GetCombatTextEvents) lists your hits as they land, each with its
+-- spell and the enemy struck. A spell's first hit after a quiet spell is a cast, at that moment; the
+-- enemies its first hits struck say which way a cone went. Read once a frame, only while a ring or
+-- cone you have shows casts. No feed: the spell list's line (late, but never a guess).
+
+local hitCast = {};     -- spell key -> { at, last, ang, n, vx, vy, hx, hy, face, near }
+local hitSeen = {};     -- spell key -> when the feed last showed one of its hits
+local castBySid, castByName = {}, {};
+local feed = { cursor = nil, on = false, want = false };
+local aimScore = { facing = 0, nearest = 0 };
+TL.hitCast, TL.hitSeen, TL.aimScore = hitCast, hitSeen, aimScore;
+
+local function AngDiff(a, b)
+	local d = (a - b) % (2 * PI);
+	if d > PI then
+		d = 2 * PI - d;
+	end
+	return d;
+end
+
+local function OnHit(key, at, guid, now)
+	local h = hitCast[key];
+	if not h then
+		h = { n = 0 };
+		hitCast[key] = h;
+	end
+	hitSeen[key] = now;
+	local c = cds[key];
+	local mx = c and c.max or 0;
+	if not h.at or (at - h.at >= max(0.4, 0.6 * mx) and at - (h.last or 0) > 0.25) then
+		h.at, h.n, h.vx, h.vy, h.ang = at, 0, 0, 0, nil;
+		h.hx, h.hy = HeroAt(at);
+		h.face, h.near = hero.h, NearestAngle(now);
+	end
+	h.last = at;
+	if h.n < 6 and at - h.at < 0.3 and guid and h.hx then
+		local x, y = Place(guid);
+		if x then
+			local dx, dy = x - h.hx, y - h.hy;
+			local d = sqrt(dx * dx + dy * dy);
+			if d > 0.5 then
+				h.vx, h.vy, h.n = h.vx + dx / d, h.vy + dy / d, h.n + 1;
+				h.ang = math.atan2(h.vy, h.vx);
+				if h.n == 1 and h.face and h.near then
+					-- which guess would have pointed it right: learnt for Cones point: Auto
+					local ef, en = AngDiff(h.ang, h.face), AngDiff(h.ang, h.near);
+					if en + 0.15 < ef then
+						aimScore.nearest = aimScore.nearest + 1;
+					elseif ef + 0.15 < en then
+						aimScore.facing = aimScore.facing + 1;
+					end
+				end
+			end
+		end
+	end
+end
+TL.OnHit = OnHit;
+
+local function ReadFeed(now)
+	if not feed.want or type(AZS_GetCombatTextEvents) ~= "function" then
+		feed.on = false;
+		return;
+	end
+	feed.on = true;
+	for _ = 1, 4 do
+		local ok, r = pcall(AZS_GetCombatTextEvents, feed.cursor, 256);
+		if not ok or type(r) ~= "table" then
+			feed.on = false;
+			return;
+		end
+		if r.cursor ~= nil then
+			feed.cursor = r.cursor;
+		end
+		local evs = r.events;
+		if type(evs) == "table" then
+			for i = 1, getn(evs) do
+				local e = evs[i];
+				if e.kind == "damage" then
+					local key = (e.spellId and castBySid[tonumber(e.spellId)]) or (e.abilityName and castByName[Norm(e.abilityName)]);
+					local at = tonumber(e.at) or now;
+					if key and now - at < 1.5 then
+						OnHit(key, min(at, now), e.anchorId, now);
+					end
+				end
+			end
+		end
+		if not r.hasMore then
+			return;
+		end
+	end
+end
+
+-- Which rings and cones the feed watches (from Refresh).
+local function WatchCasts()
+	for k in pairs(castBySid) do
+		castBySid[k] = nil;
+	end
+	for k in pairs(castByName) do
+		castByName[k] = nil;
+	end
+	feed.want = false;
+	for i = 1, getn(owned) do
+		local def = owned[i];
+		if def.spell and (def.shape == "cone" or def.shape == "circle") then
+			feed.want = true;
+			if def.sid then
+				castBySid[tonumber(def.sid)] = def.spell;
+			end
+			castByName[Norm(def.name)] = def.spell;
+			castByName[Norm((string.gsub(def.name, "%s*%b()", "")))] = def.spell;
+		end
+	end
+end
+TL.WatchCasts = WatchCasts;
+
+-- The feed shows this spell's hits (so only hits count as its casts).
+local function FeedShows(key, now)
+	local t = key and hitSeen[key];
+	return feed.on and t and now - t < 90;
+end
+
+local function Facing(now)
+	local aim = Saved().aim;
+	if aim == "nearest" or (aim == "auto" and aimScore.nearest >= aimScore.facing) then
+		local a = NearestAngle(now);
+		if a then
+			return a;
+		end
+	end
+	return hero.h or 0;
+end
+
+-- A telegraph round you (a ring or a cone): kept as it was when nothing changed.
+local function DrawShape(def, st, now, R, alpha, p, since, k, ang)
+	local key = KeyOf(def, k or 0);
+	if def.shape == "cone" then
+		local f = ang or Facing(now);
+		local half = max(5, min(360, tonumber(st.angle) or 90)) * PI / 360;
+		if D.KeepCone(key, HH, R, f - half, f + half, alpha, st, p, since) == false then
+			D.TelCone(HH, R, f - half, f + half, st, 1, p, since);
+			D.Done();
+		end
+	elseif D.KeepRing(key, HH, 0, 0, nil, R, alpha, st, p, since) == false then
+		D.TelCircle(HH, 0, 0, R, st, 1, p, since);
+		D.Done();
+	end
+end
+
+-- A spot on the ground at the world point (x, y, z): at its own height, not yours.
+local function DrawSpotAt(key, x, y, z, R, st, alpha, grow, age, now)
+	local around = age and age < 0.4;
+	if D.KeepRing(key, nil, x, y, z, R, alpha, st, grow, around and age or nil) == false then
+		if D.Frame(FH, x, y, z, 6) then
+			D.TelSpot(FH, 0, 0, R, st, 1, grow, age, now, false, false);
+		end
+		D.Done();
+	end
+end
+
+-- A burst at the world point (x, y, z), at its own height: grows to its size as it fades. A quick
+-- flash, so its ring is laid whole (D.thin).
+local function DrawBurstAt(key, x, y, z, R, st, alpha, age)
+	local flash = st.flash or 0.6;
+	local r = R * (0.6 + 0.4 * age / flash);
+	local a = alpha * (1 - age / flash);
+	if D.KeepRing(key, nil, x, y, z, r, a, st) == false then
+		if D.Frame(FH, x, y, z, 6) then
+			D.thin = true;
+			D.TelCircle(FH, 0, 0, r, st, 1, nil, nil);
+			D.thin = nil;
+		end
+		D.Done();
+	end
+end
+
+-- One telegraph's test.
+local function DrawTest(def, st, now, ends)
+	local t = 3 - (ends - now);
+	local alpha = min(1, (ends - now) / 0.5);
+	local R = SizeOf(def, st);
+	if def.shape == "burst" then
+		local flash = st.flash or 0.6;
+		for k = 0, 2 do
+			local age = t - k * 0.8;
+			if age >= 0 and age < flash then
+				local a = k * 2.1;
+				DrawBurstAt(KeyOf(def, 100 + k), hero.x + 8 * cos(a), hero.y + 8 * sin(a), hero.z, R, st, alpha, age);
+			end
+		end
+	elseif def.shape == "ground" then
+		local grow = st.durFill and min(1, t / 3) or nil;
+		if def.followNow then
+			local key = KeyOf(def, "test");
+			if D.KeepRing(key, HH, 0, 0, nil, R, alpha, st, grow, t < 0.4 and t or nil) == false then
+				D.TelSpot(HH, 0, 0, R, st, 1, grow, t, now, true, false);
+				D.Done();
+			end
+		else
+			local tp = def.testAt;
+			if not tp or now - tp.t > 3.5 then
+				tp = { t = now, x = hero.x + 6, y = hero.y + 3, z = hero.z };
+				def.testAt = tp;
+			end
+			DrawSpotAt(KeyOf(def, "test"), tp.x, tp.y, tp.z, R, st, alpha, grow, t, now);
+		end
+	elseif st.mode == "cooldown" then
+		local cycle = t - floor(t / 1.5) * 1.5;
+		DrawShape(def, st, now, R, alpha, st.cdFill and cycle / 1.5 or nil, cycle, "test");
+	else
+		DrawShape(def, st, now, R, alpha, nil, t, "test");
+	end
+end
+
+local held = {};        -- def id -> { at, ang }: a cone's way, held through its flash
+local function DrawCooldown(def, st, now, R)
+	local c = def.spell and cds[def.spell];
+	local h = def.spell and hitCast[def.spell];
+	local hits = FeedShows(def.spell, now) and h and h.at;
+	if st.mode == "cast" then
+		-- a flash when it went off: its hits say when (and a cone, which way); with no hits to go
+		-- by, the line's cast, never the local clock's guess
+		local flash = st.flash or 0.6;
+		local at, ang;
+		if hits then
+			at, ang = h.at, h.ang;
+		elseif c and c.lineCast then
+			at = c.lineCast;
+		end
+		local since = at and now - at;
+		if since and since >= 0 and since < flash then
+			if def.shape == "cone" and not ang then
+				-- no hit placed yet: where it points as it goes off, kept for the flash
+				local hd = held[def.id];
+				if not hd then
+					hd = {};
+					held[def.id] = hd;
+				end
+				if hd.at ~= at then
+					hd.at, hd.ang = at, Facing(now);
+				end
+				ang = hd.ang;
+			end
+			DrawShape(def, st, now, R, 1 - since / flash, nil, st.pulseOn ~= false and since or nil, nil, ang);
+		end
+		return;
+	end
+	local castAt = c and c.castAt;
+	if hits and (not castAt or h.at > castAt - 0.5) then
+		castAt = h.at;
+	end
+	local since = castAt and now - castAt or nil;
+	local p;
+	if st.cdFill and c and c.max and c.max > 0 then
+		if hits and now - h.at < c.max then
+			p = max(0, min(1, (now - h.at) / c.max));
+		else
+			p = max(0, min(1, 1 - (c.left or 0) / c.max));
+		end
+		if since and since < 0.25 then
+			p = 0;
+		end
+	end
+	DrawShape(def, st, now, R, 1, p, st.pulseOn ~= false and since or nil);
+end
+
+local function DrawSpots(def, st, now, R)
+	local list = spots[def.id];
+	if not list then
+		return;
+	end
+	local dur = def.dur or 5;
+	local c = def.spell and cds[def.spell];
+	local running = st.uptime and c and c.max and dur >= c.max;
+	local shown, most = 0, tonumber(st.most) or 0;
+	for i = getn(list), 1, -1 do
+		local s = list[i];
+		local age = clock - s.at;
+		if age > dur + 0.4 or age < -1 then
+			table.remove(list, i);
+		elseif most <= 0 or shown < most then
+			shown = shown + 1;
+			local alpha = age > dur and 1 - (age - dur) / 0.4 or 1;
+			local grow = st.durFill and max(0, min(1, age / dur)) or nil;
+			if def.followNow then
+				-- it follows you: only the newest, round you
+				if shown == 1 then
+					local run = running and i == getn(list);
+					local breath = run and st.fillOn ~= false and sin(now * 2 * PI / 3) * 60 or 0;
+					if D.KeepRing(s, HH, 0, 0, nil, R, alpha, st, grow, age < 0.4 and age or nil, breath) == false then
+						D.TelSpot(HH, 0, 0, R, st, 1, grow, age, now, true, run);
+						D.Done();
+					end
+				end
+			else
+				DrawSpotAt(s, s.x, s.y, s.z or hero.z, R, st, alpha, grow, nil, now);
+			end
+		end
+	end
+end
+
+local function DrawRings(def, st, now, R)
+	local list = rings[def.id];
+	if not list then
+		return;
+	end
+	local flash = st.flash or 0.6;
+	local shown, most = 0, tonumber(st.most) or 0;
+	for i = getn(list), 1, -1 do
+		local r = list[i];
+		local age = clock - r.at;
+		if age >= flash or age < -1 then
+			table.remove(list, i);
+		elseif most <= 0 or shown < most then
+			shown = shown + 1;
+			DrawBurstAt(r, r.x, r.y, r.z or hero.z, R, st, 1, max(0, age));
+		end
+	end
+end
+
+-- Every frame (LairWatch's DrawFrame, between D.Begin and D.Finish).
+function TL.Frame()
+	local cfg = LW.Settings and LW.Settings();
+	local now = GetTime();
+	local dt = lastNow and max(0, min(0.5, now - lastNow)) or 0;
+	lastNow = now;
+	local playing = Playing();
+	if playing then
+		clock = clock + dt;
+	end
+	local testing = next(preview) ~= nil;
+	local on = cfg and cfg.tele and not Saved().hidden and type(AZS_GetPhase) == "function" and AZS_GetPhase() ~= nil;
+	if not (on or testing) then
+		return;
+	end
+	if now - have.at >= 1 or now < have.at then
+		Refresh(now);
+	end
+	if not ReadHero(now) then
+		return;
+	end
+	if on then
+		UpdateCooldowns(now, dt, playing);
+		UpdateShields(now);
+		ReadFeed(now);
+	end
+	if not D.Frame(HH, hero.x, hero.y, hero.z, 8) then
+		return;
+	end
+	if on then
+		for i = 1, getn(owned) do
+			local def = owned[i];
+			local st = Settings(def);
+			if st.enabled and not preview[def.id] then
+				local R = SizeOf(def, st);
+				if def.shape == "ground" then
+					DrawSpots(def, st, now, R);
+				elseif def.shape == "burst" then
+					DrawRings(def, st, now, R);
+				else
+					DrawCooldown(def, st, now, R);
+				end
+			end
+		end
+	end
+	for id, ends in pairs(preview) do
+		local def = TL.byId[id];
+		if not def or now >= ends then
+			preview[id] = nil;
+		else
+			DrawTest(def, Settings(def), now, ends);
+		end
+	end
+end
+
+-- A new run: nothing carries over.
+function TL.NewRun()
+	for _, store in ipairs({ spots, rings, lastFire, lastHit, dots, died, shields, casts, hitCast, hitSeen }) do
+		for k in pairs(store) do
+			store[k] = nil;
+		end
+	end
+end
+
+-- /lairs tele status: what it sees (for a report from the game).
+function TL.Status(print)
+	local now = GetTime();
+	Refresh(now);
+	print(string.format("telegraphs: %d known, %d your hero has (class %s); area stat x%.2f%s.", getn(TL.defs), getn(owned),
+		tostring(HeroClass()), have.area, Saved().areaStat and "" or " (not used)"));
+	for i = 1, getn(owned) do
+		local def = owned[i];
+		local st = Settings(def);
+		local c = def.spell and cds[def.spell];
+		print(string.format("  %s (%s, %s): %.1f yd%s%s%s", def.name, def.shape, def.group or "?", SizeOf(def, st),
+			st.enabled and "" or ", hidden",
+			c and c.max and string.format(", cooldown %.1f of %.1f s%s", c.left or 0, c.max, c.waits and ", waits" or "") or "",
+			def.followNow and ", follows you" or ""));
+	end
+	local n = 0;
+	for _ in pairs(lastHit) do
+		n = n + 1;
+	end
+	print(string.format("  combat log: %d enemies hit lately%s.", n, needLog and "" or " (not read: nothing needs it)"));
+	print(string.format("  casts from hits: %s; cones point %s (hits matched: facing %d, nearest %d).",
+		feed.on and "read" or (feed.want and "no feed" or "not needed"), tostring(Saved().aim), aimScore.facing, aimScore.nearest));
+end

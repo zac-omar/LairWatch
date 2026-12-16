@@ -1,0 +1,10 @@
+*.lua text eol=lf
+*.toc text eol=lf
+*.tga binary
+*.blp binary
+*.ico binary
+*.exe binary
+*.wav binary
+*.ogg binary
+*.mp3 binary
+*.png binary

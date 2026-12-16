@@ -1,0 +1,2214 @@
+-- LairWatch: the guardians' lairs on the ground, and when and where the empty ones take their next guardian.
+--
+-- What the game does with guardian lairs:
+--   * A sleeping guardian wakes when a hero comes within the mode's wake_range (24 yd: the [lairs]
+--     table of modes/standard.toml, which every mode with lairs uses) of its LAIR, measured on the
+--     ground (height left out), or as soon as it is hit (its health below full). Asleep, it never moves.
+--   * Awake, it uses its elite's abilities on a hero within ability_reach (30 yd) of ITSELF.
+--   * A slain guardian's lair takes a new guardian 180 s later (150 s from difficulty tier 2 up). The
+--     first four come at 40, 100, 160 and 220 s of run time. AZSLAIRS' `left` counts down to it.
+--   * WHERE is decided only as it comes: a random spot on a ring round the arena's centre (radius
+--     max(arena radius - 8, 10), the same for every lair), the first of 24 tries that is 50 yd or more
+--     from the hero and from every lair held then (else the best try). So the addon can't show the
+--     spot ahead; it shows that ring, lit only where the rule lets a guardian come (the spawn band).
+--     The ring's centre comes from the zone line (acx, acy: the same centre the game places by); its
+--     radius from the lairs seen (they all lie on it).
+--   * No leash was found: nothing in the code sends an awake guardian home or back to sleep. So the
+--     leash ring is drawn only at a size you set (/lairs leash <yd>), or at one the addon has seen
+--     for itself (a guardian going back to sleep while you were that far from its lair).
+-- Lines keep one width on the screen at any size (Draw.lua). Official addon API only: AZS_LAIRS
+-- (AZSLAIRS), AZS_ZONE, AZS_GetWorldAnchors, AZS_UnitWorldPosition, AZS_ProjectWorldPoint,
+-- AZS_RegisterWorldAnchorFrameHandler, AZS_GetPhase, AZS_GetRunTime. It reads no memory and sends
+-- nothing to the server.
+
+LairWatch = LairWatch or {};
+local LW = LairWatch;
+local D = LW.draw;
+
+local sqrt, sin, cos, atan2, abs, min, max, floor, ceil = math.sqrt, math.sin, math.cos, math.atan2, math.abs,
+	math.min, math.max, math.floor, math.ceil;
+local PI = math.pi;
+
+LW.VERSION = "1.20";
+
+-- How far a new guardian's spot must be from the hero and from every lair held (50 yd).
+local SPACING = 50;
+
+-- Every setting, and its default. The settings window (Options.lua) shows each of them.
+local DEFAULTS = {
+	enabled = true,    -- everything
+	-- the rings round the guardians (all off by default)
+	wake = false,      -- the wake ring round each sleeping guardian's lair, and its rune mark
+	reach = false,     -- the ability ring round each awake guardian
+	leash = false,     -- the leash ring round an awake guardian's lair (only when its size is known)
+	fill = false,      -- a faint fill inside the rings
+	glow = false,      -- a soft band along every ring (they glow anyway as you near them)
+	pop = false,       -- a ring popping out as a new guardian takes its lair
+	lairText = false,  -- names and "wakes in N yd" over the lairs
+	wakeYd = 24,
+	reachYd = 30,
+	leashYd = 0,       -- 0: none set (the one seen, if any)
+	warnYd = 10,       -- the wake ring warms over this last stretch before it
+	view = 160,        -- rings drawn for lairs this near
+	-- the next guardian (all off by default)
+	band = false,      -- marks where the next guardian will (or may) come
+	best = false,      -- the best spot to stand
+	arcs = false,      -- on the lair ring: where it may come, with the odds
+	text = true,       -- the marks' labels
+	predArrow = true,  -- arrows at the screen's edge to the marks off the screen
+	bandSoon = 30,     -- the marks show this many seconds before it comes
+	-- the arrival: the line on the ground to a new guardian (off by default since 1.12)
+	path = false,
+	arrow = false,     -- and an arrow at the screen's edge while it's off the screen
+	pathTime = 15,     -- for this many seconds at most
+	pathStopYd = 30,   -- until you're this near it
+	pathGap = 3,       -- yards between its dots
+	pathSize = 0.55,   -- its dots' radius, in yards
+	-- the spawn timers
+	panel = true,
+	locked = false,
+	panelScale = 1,
+	panelAlpha = 0.8,  -- its background
+	panelHint = true,  -- on the next lair's row, whether its spot is marked (with the marks on)
+	boxTitle = true,   -- its title
+	boxNext = true,    -- the next guardian's countdown in large type at its top
+	boxBars = true,    -- a bar under each timer, filling as it runs out (and an awake guardian's health)
+	boxDist = true,    -- how far each guardian is
+	boxHP = true,      -- an awake guardian's health
+	boxAsleep = true,  -- rows for the sleeping guardians
+	boxAwake = true,   -- for the awake ones
+	boxEmpty = true,   -- for the empty lairs and their timers
+	boxWakeWarn = false, -- "wakes in N yd" on a sleeping guardian's row as you near it
+	boxPortal = true,  -- the goblin portal's time left, and the treasury's
+	boxRift = true,    -- the rift's crystals
+	boxCursed = true,  -- the cursed chest's time left (Chests.lua)
+	boxBoss = true,    -- the boss chests, and after a victory the victory chests' claim time
+	boxCache = true,   -- the caches standing, their price and the nearest's distance
+	boxSort = "lair",  -- "lair": by number; "time": awake, then asleep nearest, then the soonest timers
+	boxWidth = 250,
+	boxFontSize = 11,  -- the names
+	boxTimeSize = 13,  -- the timers
+	boxHeadSize = 20,  -- the next guardian's countdown
+	boxBarHeight = 4,
+	boxBorder = true,
+	-- the next guardian's timer, where the pointer stands while the pointer isn't showing
+	nextTimer = true,
+	nextTimerWhen = "hidden", -- "hidden": whenever the pointer isn't showing; "off": only with the pointer turned off
+	nextTimerName = true,     -- the lair's name over the time
+	nextTimerLabel = true,    -- "Next guardian" over that
+	nextTimerSize = 26,       -- the time's text size
+	nextTimerSoon = 10,       -- it turns to its "soon" colour this many seconds before (0: never)
+	nextTimerAlpha = 1,
+	nextTimerLocked = false,
+	-- the 3D pointer to the nearest guardian
+	pointer = true,
+	pointerStyle = "gold",  -- the arrow: "gold" or "steel"
+	pointerAsleep = true,   -- it may point at a sleeping guardian
+	pointerAwake = true,    -- and at an awake one
+	pointerName = true,     -- the guardian's name under it
+	pointerDist = true,     -- how far it is, under that
+	pointerBob = false,     -- a gentle bob
+	pointerLocked = false,
+	pointerSize = 72,       -- in screen units
+	pointerAlpha = 1,
+	pointerHideYd = 0,      -- hidden once you're this near it (0: never)
+	-- the goblin portal (Portals.lua): a ring on the ground with its time left, and a movable timer
+	-- with an optional arrow to it
+	portalRing = true,      -- the ring round it on the ground
+	portalRingYd = 4,       -- its radius
+	portalRingFill = 0.25,  -- its fill, draining as the time runs out (0: no fill)
+	portalRingText = true,  -- the time over it
+	portalTimer = true,     -- the movable timer
+	portalArrow = false,    -- the arrow to it, over the timer (off: the timer alone)
+	portalArrowRift = false, -- the arrow points at the rift's open portal when no goblin portal stands
+	portalLabel = true,     -- "Goblin portal" over the time
+	portalDist = true,      -- how far it is, under the time
+	portalStyle = "gold",   -- the arrow: "gold" or "steel"
+	portalSize = 64,
+	portalTextSize = 16,
+	portalAlpha = 1,
+	portalLocked = false,
+	-- the chests (Chests.lua): a ring on each, the cursed chest's time left, and a movable timer
+	-- for each kind with an optional arrow to the nearest
+	chestCacheRing = true,   -- a ring round each cache (its price over it)
+	chestBossRing = true,    -- round each boss chest
+	chestCursedRing = true,  -- round the cursed chest, its fill draining as its 40 seconds run out
+	chestCursedTimer = true, -- the cursed chest's movable timer
+	chestBossTimer = true,   -- the victory chests' claim time, after a victory
+	chestCacheArrow = false, -- an arrow to the nearest cache (with its price)
+	chestBossArrow = false,  -- to the nearest boss chest
+	chestCursedArrow = false, -- to the cursed chest, over its timer
+	chestRingYd = 2.5,       -- the rings' radius
+	chestRingFill = 0.25,    -- their fill (the cursed one's drains; 0: no fill)
+	chestRingText = true,    -- the time (or the price) over each
+	chestLabel = true,       -- the chest's name over its timer
+	chestDist = true,        -- how far it is, under the timer
+	chestStyle = "gold",     -- the arrows: "gold" or "steel"
+	chestSize = 56,
+	chestTextSize = 16,
+	chestAlpha = 1,
+	chestLocked = false,
+	-- the outline round the mouse cursor (Cursor.lua)
+	cursor = true,           -- on
+	cursorMode = "game",     -- "game": one of the game's own cursors in place of the pointer; "under": an outline drawn under it
+	cursorGame = "Point",    -- game: which of the game's cursors (Interface\\Cursor), picked from a grid
+	cursorKeep = true,       -- game: leave the game its own cursor over a unit, while targeting or holding something
+	cursorShape = "outline", -- under: "outline" (only the edge) or "whole" (the gauntlet and its edge)
+	cursorSize = 32,         -- under: in screen pixels (the game's own pointer is 32)
+	cursorX = 0,             -- under: nudges, in screen pixels (right, down)
+	cursorY = 0,
+	cursorAlpha = 1,
+	cursorTurn = true,       -- under: hidden while turning the camera
+	-- the icons for your skills and racials (Icons.lua; each icon's own settings with it)
+	icons = true,
+	iconsLocked = false,
+	-- look
+	width = 2.5,       -- the rings' line, in screen units, at any size
+	alpha = 1,
+	minimap = true,    -- the minimap button
+	-- your own skills, set bonuses and jewelry (Telegraphs.lua; each one's own settings in its window)
+	tele = true,
+};
+LW.DEFAULTS = DEFAULTS;
+-- 1.1 made the fill off by default (the rings are lines of one width now): once, for saved settings.
+-- 1.5 turned the rings round the guardians and on the lair ring off by default. 1.7 turned every
+-- telegraph and predictor off, keeping the arrival line and the spawn timers. 1.9 made the gold arrow
+-- the pointer and its bob off. Each once, for saved settings (a setting turned back on afterwards
+-- stays on). 1.10 split the pointer's text setting into its name and its distance, each keeping the
+-- one setting's value.
+-- 1.12 turned the arrival line and its arrow off by default.
+local SETTINGS_V = 9;
+
+-- 1.12 shelved the rings round the guardians (their wake, reach and leash rings, the pop and the
+-- lair labels): they aren't drawn and have no settings page; their settings are kept for later.
+LW.RINGS_SHELVED = true;
+
+-- The colours, each one a setting (the settings window's Colours page); the drawing reads these
+-- tables, which are the saved ones once the settings load.
+local COLOR_DEFAULTS = {
+	asleep = { 1, 0.66, 0.2 },    -- amber: the wake ring, a sleeping guardian
+	hot = { 1, 0.18, 0.1 },       -- the wake ring as you reach it
+	reach = { 0.8, 0.4, 1 },      -- violet: the ability ring
+	leash = { 0.4, 0.75, 1 },     -- blue: the leash ring
+	edge = { 0.95, 0.95, 1 },     -- the leash ring near its edge
+	awake = { 1, 0.3, 0.2 },      -- an awake guardian
+	empty = { 0.62, 0.62, 0.68 }, -- an empty lair (the panel)
+	new = { 1, 0.9, 0.55 },       -- the next guardian: its marks, the pop
+	wait = { 0.45, 1, 0.6 },      -- the best spot to stand
+	path = { 1, 0.9, 0.55 },      -- the arrival line and its arrow
+	pointer = { 1, 1, 1 },        -- the 3D pointer's tint (white: its own colours)
+	timer = { 1, 0.85, 0.45 },    -- the next guardian's timer
+	timerSoon = { 1, 0.35, 0.2 }, -- and in its last seconds
+	portal = { 0.4, 1, 0.45 },    -- the goblin portal: its ring, timer and arrow
+	portalSoon = { 1, 0.35, 0.2 }, -- and in its last seconds
+	rift = { 0.65, 0.55, 1 },     -- the rift's row in the timers box
+	bar = { 1, 0.85, 0.45 },      -- the timers box's bars
+	chestCache = { 0.95, 0.75, 0.45 }, -- a cache: its ring, row and arrow
+	chestBoss = { 1, 0.85, 0.2 },      -- a boss chest (and the victory chests)
+	chestCursed = { 0.75, 0.45, 1 },   -- the cursed chest
+	chestSoon = { 1, 0.35, 0.2 },      -- its last seconds (and a cache's price you can't pay)
+	cursorTint = { 1, 1, 1 },          -- the outline drawn under the cursor (white: its own colours)
+};
+local COLOR = {};
+for k, v in pairs(COLOR_DEFAULTS) do
+	COLOR[k] = { v[1], v[2], v[3] };
+end
+LW.COLOR, LW.COLOR_DEFAULTS = COLOR, COLOR_DEFAULTS;
+
+local DB, CFG;
+local S = {
+	lairs = {},        -- [index] = { index, state, id, name, left, hp, hpm, home, sure, gx, gy, gz, chase, H, G }
+	order = {},        -- the indexes, in order
+	stamp = nil,       -- AZS_LAIRS_UPDATED of the last line read
+	clockAt = nil,     -- the run clock as that line came (GetTime() too, timeAt)
+	timeAt = nil,
+	guids = {},        -- [low 24 bits] = guid of each guardian up
+	guidsAt = -10,
+	hero = {},
+	flash = {},        -- [index] = GetTime() its new guardian came (the pop)
+	came = {},         -- [index] = GetTime() its new guardian came (the arrow)
+	radii = {},        -- distances of the lairs seen from the arena's centre (the spawn ring)
+	test = nil,
+};
+LW.state = S;
+
+local function Print(msg)
+	DEFAULT_CHAT_FRAME:AddMessage("|cffffa833LairWatch|r: " .. msg);
+end
+LW.Print = Print;
+-- The saved settings and their table (nil before ADDON_LOADED).
+function LW.Settings()
+	return CFG, DB;
+end
+
+local function Clamp(v)
+	return max(0, min(1, v));
+end
+
+local function Dist(ax, ay, bx, by)
+	local dx, dy = ax - bx, ay - by;
+	return sqrt(dx * dx + dy * dy);
+end
+
+local function Mix(a, b, w)
+	return a[1] + (b[1] - a[1]) * w, a[2] + (b[2] - a[2]) * w, a[3] + (b[3] - a[3]) * w;
+end
+
+local function Clock(sec)
+	sec = max(0, ceil(sec));
+	return string.format("%d:%02d", floor(sec / 60), sec - 60 * floor(sec / 60));
+end
+
+local function Hex(r, g, b)
+	return string.format("|cff%02x%02x%02x", floor(r * 255 + 0.5), floor(g * 255 + 0.5), floor(b * 255 + 0.5));
+end
+
+-- The run clock (it stands still in pauses and level-up choices), or nil before the first.
+local function RunClock()
+	local t = type(AZS_GetRunTime) == "function" and AZS_GetRunTime();
+	return tonumber(t);
+end
+
+-- The hero's feet: the client's own place, else the API's.
+local function ReadHero()
+	local h = S.hero;
+	h.x, h.y, h.z = nil, nil, nil;
+	if type(AZS_UnitWorldPosition) == "function" then
+		local x, y, z = AZS_UnitWorldPosition("player");
+		h.x, h.y, h.z = tonumber(x), tonumber(y), tonumber(z);
+	end
+	if not (h.x and h.y) and type(AZS_GetPlayerPosition) == "function" then
+		local p = AZS_GetPlayerPosition();
+		if type(p) == "table" then
+			h.x, h.y, h.z = tonumber(p.x), tonumber(p.y), tonumber(p.z);
+		end
+	end
+	return h.x ~= nil and h.y ~= nil;
+end
+
+-- In the goblin treasury (the guardians step aside there).
+local function InVault()
+	local v = AZS_VAULT;
+	return type(v) == "table" and (v.st == "enter" or v.st == "open");
+end
+
+local function Active_()
+	if S.test then
+		return true;
+	end
+	if not (CFG and CFG.enabled) then
+		return false;
+	end
+	return type(AZS_GetPhase) == "function" and AZS_GetPhase() ~= nil;
+end
+local Active = Active_;
+LW.Active, LW.ReadHero = Active, ReadHero;
+
+-- ─── the arena: where new guardians can come ─────────────────────────────────────────────────
+
+-- The arena in the game's zone data (Arenas.lua) whose centre the zone line's acx, acy name: each
+-- zone's map bounds carry acx, acy to world yards (acx = (left - y) / (left - right), acy =
+-- (top - x) / (top - bottom), as the game makes them), and the arena whose
+-- own centre lies there (within 25 yd; the line rounds to 4 decimals) is the one. Cached per line.
+local arenaMemo = { acx = nil, acy = nil, hit = nil };
+local function DataArena(acx, acy)
+	if arenaMemo.acx == acx and arenaMemo.acy == acy then
+		return arenaMemo.hit;
+	end
+	local z = AZS_ZONE or {};
+	local map, mw, mh = tonumber(z.map), tonumber(z.mw), tonumber(z.mh);
+	local best, bestD;
+	for _, a in ipairs(LW.ARENAS or {}) do
+		local b = a.b;
+		if b and (not map or not a.map or a.map == map)
+			and (not mw or abs((b[1] - b[2]) - mw) < 2) and (not mh or abs((b[3] - b[4]) - mh) < 2) then
+			local x, y = b[3] - acy * (b[3] - b[4]), b[1] - acx * (b[1] - b[2]);
+			local d = Dist(x, y, a.x, a.y);
+			if d < 25 and (not bestD or d < bestD) then
+				best, bestD = a, d;
+			end
+		end
+	end
+	arenaMemo.acx, arenaMemo.acy, arenaMemo.hit = acx, acy, best;
+	return best;
+end
+
+-- The arena's centre in world yards, its data entry (or nil) and a key for it. The data's own
+-- centre when the arena is known; else the zone line's acx, acy placed through a lair or cache row
+-- that has both its world and its map place (as the API's own HeroFromMap does), then kept for the
+-- arena (a moment with no such row on the map loses nothing); else through your own place and
+-- GetPlayerMapPosition, when that answers for this map (the centre within 400 yd of you).
+local centres = {};
+local function ArenaCentre()
+	if S.test then
+		return S.test.cx, S.test.cy, nil, "test";
+	end
+	local z = AZS_ZONE;
+	if type(z) ~= "table" then
+		return nil;
+	end
+	local acx, acy = tonumber(z.acx), tonumber(z.acy);
+	if not (acx and acy) then
+		return nil;
+	end
+	local key = string.format("%s:%.4f,%.4f", tostring(z.map), acx, acy);
+	local a = DataArena(acx, acy);
+	if a then
+		return a.x, a.y, a, key;
+	end
+	local mw, mh = tonumber(z.mw), tonumber(z.mh);
+	if not (mw and mh and mw > 0 and mh > 0) then
+		return nil;
+	end
+	for _, list in ipairs({ AZS_LAIRS or {}, AZS_CHESTS or {} }) do
+		for _, row in ipairs(list) do
+			if type(row) == "table" then
+				local x, y, mx, my = tonumber(row.x), tonumber(row.y), tonumber(row.mx), tonumber(row.my);
+				if x and y and mx and my and mx >= 0 and my >= 0 then
+					local cx, cy = x - (acy - my) * mh, y - (acx - mx) * mw;
+					-- the map place is rounded, so the centre wavers by a yard or two from row to row:
+					-- the one kept stands unless this one is well away from it
+					local kept = centres[key];
+					if kept and abs(kept[1] - cx) <= 3 and abs(kept[2] - cy) <= 3 then
+						return kept[1], kept[2], nil, key;
+					end
+					centres[key] = { cx, cy };
+					return cx, cy, nil, key;
+				end
+			end
+		end
+	end
+	local kept = centres[key];
+	if kept then
+		return kept[1], kept[2], nil, key;
+	end
+	if type(GetPlayerMapPosition) == "function" and S.hero.x then
+		local px, py = GetPlayerMapPosition("player");
+		px, py = tonumber(px), tonumber(py);
+		if px and py and (px ~= 0 or py ~= 0) then
+			local cx, cy = S.hero.x - (acy - py) * mh, S.hero.y - (acx - px) * mw;
+			if Dist(cx, cy, S.hero.x, S.hero.y) <= 400 then
+				return cx, cy, nil, key;
+			end
+		end
+	end
+	return nil;
+end
+
+LW.ArenaCentre, LW.RunClock, LW.Clock, LW.Hex = ArenaCentre, RunClock, Clock, Hex;
+
+-- The lair ring's radius from the zone data: max(radius - 8, 10).
+local function DataRing(a)
+	return a and max(a.r - 8, 10) or nil;
+end
+
+-- The lairs seen in this arena (a portal to the next arena starts afresh).
+local function Radii(key)
+	if S.radiiKey ~= key then
+		S.radii, S.radiiKey, S.ringTold = {}, key, nil;
+	end
+	return S.radii;
+end
+
+-- A lair seen where its guardian sleeps: its distance from the centre is the spawn ring's radius.
+-- The first one is checked against the zone data's ring, and a difference told once.
+local function NoteRadius(home)
+	local cx, cy, a, key = ArenaCentre();
+	if not cx then
+		return;
+	end
+	local radii = Radii(key);
+	local d = Dist(home.x, home.y, cx, cy);
+	table.insert(radii, d);
+	-- where on the ring it came, kept per arena across runs (the ground rules out some stretches)
+	if not S.test then
+		DB.spots = DB.spots or {};
+		local list = DB.spots[key] or {};
+		DB.spots[key] = list;
+		table.insert(list, floor(math.deg(atan2(home.y - cy, home.x - cx)) % 360 + 0.5) % 360);
+		while #list > 400 do
+			table.remove(list, 1);
+		end
+	end
+	while #radii > 12 do
+		table.remove(radii, 1);
+	end
+	local want = DataRing(a);
+	if want and not S.ringTold then
+		S.ringTold = true;
+		DB.ringChecks = DB.ringChecks or {};
+		table.insert(DB.ringChecks, { zone = a.zone, data = want, seen = floor(d * 10 + 0.5) / 10, at = time and time() or 0 });
+		while #DB.ringChecks > 20 do
+			table.remove(DB.ringChecks, 1);
+		end
+		if abs(d - want) > 3 then
+			Print(string.format("this arena's lairs lie %.1f yd from its centre, not the %g yd its zone data gives: the spawn band follows the lairs now. (/lairs status)", d, want));
+		end
+	end
+end
+
+-- The spawn ring's radius: the middle of the lairs seen in this arena, else the zone data's.
+local function RingRadius()
+	if S.test then
+		return S.test.ring, "test";
+	end
+	local cx, _, a, key = ArenaCentre();
+	if not cx then
+		return nil;
+	end
+	local radii = Radii(key);
+	local n = #radii;
+	if n == 0 then
+		local r = DataRing(a);
+		return r, r and "data" or nil;
+	end
+	local list = {};
+	for i = 1, n do
+		list[i] = radii[i];
+	end
+	table.sort(list);
+	return list[floor((n + 1) / 2)], "seen";
+end
+
+-- ─── the leash: set, or seen ─────────────────────────────────────────────────────────────────
+
+local function SeenLeash()
+	local seen = DB and DB.leashSeen;
+	if not seen or #seen == 0 then
+		return nil;
+	end
+	local list = {};
+	for i = 1, #seen do
+		list[i] = seen[i].d;
+	end
+	table.sort(list);
+	return list[floor((#list + 1) / 2)];
+end
+
+-- The leash ring's size and where it's from ("set" or "seen"), or nil.
+local function LeashYd()
+	if CFG.leashYd and CFG.leashYd > 0 then
+		return CFG.leashYd, "set";
+	end
+	local seen = SeenLeash();
+	if seen then
+		return seen, "seen";
+	end
+	if S.test then
+		return 60, "test";
+	end
+	return nil, nil;
+end
+
+-- A guardian went back to sleep while held by the same guardian: a leash, if you were far from it.
+local function GaveUp(rec)
+	if S.test or InVault() or not (rec.home and rec.sure) or not ReadHero() then
+		return;
+	end
+	local d = Dist(S.hero.x, S.hero.y, rec.home.x, rec.home.y);
+	if d < CFG.wakeYd then
+		return;   -- you were by its lair: not a leash
+	end
+	DB.leashSeen = DB.leashSeen or {};
+	table.insert(DB.leashSeen, { d = floor(d * 2 + 0.5) / 2, name = rec.name, at = time and time() or 0 });
+	while #DB.leashSeen > 20 do
+		table.remove(DB.leashSeen, 1);
+	end
+	Print(string.format("%s went back to sleep while you were %.1f yd from its lair: a leash, seen %d time(s). /lairs leash lists them.",
+		rec.name or "A guardian", d, #DB.leashSeen));
+end
+
+-- An awake guardian is gone (slain, or the run ended): how far from its lair it was kept awake.
+local function Chased(rec)
+	if not S.test and rec.chase and DB then
+		if rec.chase > (DB.chaseMax or 0) then
+			DB.chaseMax, DB.chaseName = floor(rec.chase), rec.name;
+		end
+	end
+	rec.chase = nil;
+end
+
+-- ─── the lairs, from AZSLAIRS ────────────────────────────────────────────────────────────────
+
+local function Record(index)
+	local rec = S.lairs[index];
+	if not rec then
+		rec = { index = index, H = {}, G = {} };
+		S.lairs[index] = rec;
+	end
+	return rec;
+end
+
+local function Sort()
+	local order = {};
+	for index in pairs(S.lairs) do
+		table.insert(order, index);
+	end
+	table.sort(order);
+	S.order = order;
+end
+
+local function Reset()
+	for _, rec in pairs(S.lairs) do
+		if rec.state == "awake" then
+			Chased(rec);
+		end
+	end
+	S.lairs, S.order, S.flash, S.came, S.radii, S.radiiKey, S.ringTold = {}, {}, {}, {}, {}, nil, nil;
+	S.stamp = AZS_LAIRS_UPDATED;
+end
+LW.Reset = Reset;
+
+-- One AZSLAIRS line: index, state, name, id, left, x, y, z, mx, my, flag, hp, hpm per lair. A held
+-- lair's x, y, z are where its guardian stands; asleep, that is the lair itself.
+local function OnLine()
+	S.clockAt, S.timeAt = RunClock(), GetTime();
+	local seen = {};
+	for i, row in ipairs(AZS_LAIRS or {}) do
+		if type(row) == "table" then
+			local index = tonumber(row.index) or i;
+			seen[index] = true;
+			local rec = Record(index);
+			local id = tonumber(row.id) or 0;
+			local state = tostring(row.state or "empty");
+			local held = id > 0 and state ~= "empty";
+			if not held then
+				state = "empty";
+			end
+			local x, y, z = tonumber(row.x), tonumber(row.y), tonumber(row.z);
+			local was, wasId = rec.state, rec.id;
+			if held and was == "awake" and state == "asleep" and wasId == id then
+				GaveUp(rec);
+			end
+			if was == "awake" and (not held or id ~= wasId) then
+				Chased(rec);
+			end
+			if held and was ~= nil and wasId ~= id then
+				-- a new guardian took the lair
+				S.flash[index], S.came[index] = GetTime(), GetTime();
+			end
+			rec.state, rec.id = state, held and id or 0;
+			local name = row.name;
+			rec.name = (held and name and name ~= "" and tostring(name)) or (held and rec.name) or nil;
+			rec.left = tonumber(row.left);
+			rec.hp, rec.hpm = tonumber(row.hp), tonumber(row.hpm);
+			if held and x and y then
+				rec.gx, rec.gy, rec.gz = x, y, z or rec.gz or 0;
+				-- the lair is where its guardian sleeps; one first seen awake is only a guess
+				if state == "asleep" or wasId ~= id or not rec.home then
+					local new = not rec.home or wasId ~= id;
+					rec.home = rec.home or {};
+					rec.home.x, rec.home.y, rec.home.z = x, y, z or 0;
+					rec.sure = (state == "asleep");
+					if new and rec.sure then
+						NoteRadius(rec.home);
+					end
+				end
+				rec.ever = true;
+			end
+			if held and state == "awake" and was ~= "awake" then
+				rec.chase = 0;
+			end
+		end
+	end
+	for index in pairs(S.lairs) do
+		if not seen[index] then
+			S.lairs[index] = nil;
+		end
+	end
+	Sort();
+end
+
+-- Reads a new line when one came.
+local function Sync()
+	if not S.test and AZS_LAIRS_UPDATED ~= S.stamp then
+		S.stamp = AZS_LAIRS_UPDATED;
+		OnLine();
+	end
+end
+
+-- Seconds until an empty lair takes its next guardian (counted down from its line on the run clock).
+local function Remaining(rec)
+	if not rec.left then
+		return nil;
+	end
+	local now, at;
+	if S.test then
+		now, at = GetTime(), S.test.start;
+	else
+		now, at = RunClock(), S.clockAt;
+		if not (now and at) then
+			now, at = GetTime(), S.timeAt;
+		end
+	end
+	if not (now and at) then
+		return rec.left;
+	end
+	return max(0, rec.left - (now - at));
+end
+LW.Remaining = Remaining;
+
+-- The empty lair whose guardian comes first, and in how long.
+local function Soonest()
+	local best, left;
+	for _, index in ipairs(S.order) do
+		local rec = S.lairs[index];
+		if rec and rec.state == "empty" then
+			local l = Remaining(rec);
+			if l and (not left or l < left) then
+				best, left = rec, l;
+			end
+		end
+	end
+	return best, left;
+end
+LW.Soonest = Soonest;
+
+-- Each guardian's guid (its lair's id is the guid's low 24 bits), twice a second.
+local function RefreshGuids()
+	local now = GetTime();
+	if now - S.guidsAt < 0.5 then
+		return;
+	end
+	S.guidsAt = now;
+	for k in pairs(S.guids) do
+		S.guids[k] = nil;
+	end
+	if type(AZS_GetWorldAnchors) ~= "function" then
+		return;
+	end
+	local res = AZS_GetWorldAnchors({ kinds = { "guardian" } }, nil, 32);
+	local list = type(res) == "table" and res.entries;
+	if type(list) ~= "table" then
+		return;
+	end
+	for _, e in ipairs(list) do
+		if type(e) == "table" and tonumber(e.unitId) and type(e.guid) == "string" then
+			S.guids[tonumber(e.unitId)] = e.guid;
+		end
+	end
+end
+
+-- Where an awake guardian stands now: its unit, smooth each frame, else its lair line's place.
+local GuardianAt;
+function GuardianAt(rec, now)
+	if rec.testOrbit then
+		local a = now * 0.45;
+		return rec.home.x + rec.testOrbit * cos(a), rec.home.y + rec.testOrbit * sin(a), rec.home.z;
+	end
+	local guid = S.guids[rec.id];
+	if guid and type(AZS_UnitWorldPosition) == "function" then
+		local x, y, z = AZS_UnitWorldPosition(guid);
+		x, y, z = tonumber(x), tonumber(y), tonumber(z);
+		if x and y then
+			return x, y, z or rec.gz or 0;
+		end
+	end
+	return rec.gx, rec.gy, rec.gz;
+end
+LW.GuardianAt = GuardianAt;
+
+-- ─── drawing ─────────────────────────────────────────────────────────────────────────────────
+
+-- The ground at (x, y, z) on the screen: a frame round that point, else (the point off the screen
+-- and the client giving no place there) one round the hero at that height, the same ground plane.
+-- True and the point's place (cu, cv) in the frame.
+local function FrameAt(H, x, y, z)
+	if D.Frame(H, x, y, z, 8) then
+		return true, 0, 0;
+	end
+	local h = S.hero;
+	if h.x and D.Frame(H, h.x, h.y, z, 6) then
+		return true, x - h.x, y - h.y;
+	end
+	return false;
+end
+
+local function DrawAsleep(rec, now, hx, hy, alpha)
+	local home = rec.home;
+	local d = Dist(hx, hy, home.x, home.y);
+	if d > CFG.view then
+		return;
+	end
+	if not (CFG.wake or CFG.pop or CFG.lairText) then
+		return;
+	end
+	local ok, cu, cv = FrameAt(rec.H, home.x, home.y, home.z);
+	if not ok then
+		return;
+	end
+	local R = CFG.wakeYd;
+	local warn = max(1, CFG.warnYd);
+	local w = Clamp((warn - (d - R)) / warn);
+	local beat = 0.5 + 0.5 * sin(now * 2 * PI * (0.6 + 2.0 * w));
+	local r, g, b = Mix(COLOR.asleep, COLOR.hot, w);
+	if CFG.wake then
+		D.Ring(rec.H, cu, cv, R, r, g, b,
+			alpha * (0.6 + 0.25 * w + 0.15 * w * beat),
+			CFG.width * (1 + 0.5 * w),
+			alpha * ((CFG.glow and 0.18 or 0) + 0.3 * w * beat),
+			CFG.fill and alpha * (0.04 + 0.1 * w) or 0);
+	end
+	if CFG.wake then
+		D.Rune(rec.H, cu, cv, 2.6, now * 0.35, r, g, b, alpha * 0.85);
+	end
+	-- a new guardian: a ring popping out to its wake range
+	local at = CFG.pop and S.flash[rec.index];
+	if at then
+		local p = (now - at) / 1.4;
+		if p >= 1 then
+			S.flash[rec.index] = nil;
+		elseif p >= 0 then
+			local c = COLOR.new;
+			D.Ring(rec.H, cu, cv, 3 + (R - 3) * p, c[1], c[2], c[3], alpha * (1 - p), CFG.width * 1.6, alpha * 0.35 * (1 - p), 0);
+		end
+	end
+	if CFG.lairText and d <= 90 then
+		local sx, sy = D.Screen(home.x, home.y, home.z + 4.5);
+		if sx then
+			local text = rec.name or "Guardian";
+			if d - R <= warn then
+				text = text .. "\n" .. (d - R > 0 and string.format("wakes in %d yd", ceil(d - R)) or "waking");
+			end
+			D.Label(sx, sy, text, r, g, b, alpha, 12);
+		end
+	end
+end
+
+local function DrawAwake(rec, now, hx, hy, alpha)
+	local gx, gy, gz = GuardianAt(rec, now);
+	local home = rec.home;
+	-- the leash, round its lair, dashed
+	if home and (rec.sure or rec.testOrbit) then
+		if not S.test and not InVault() then
+			rec.chase = max(rec.chase or 0, Dist(hx, hy, home.x, home.y));
+		end
+		local L = CFG.leash and LeashYd();
+		local d = Dist(hx, hy, home.x, home.y);
+		if L and d <= L + CFG.view or d <= CFG.view then
+			local ok, cu, cv = FrameAt(rec.H, home.x, home.y, home.z);
+			if ok and L then
+				local warn = max(1, CFG.warnYd);
+				local w = Clamp((d - (L - warn)) / warn);
+				local r, g, b = Mix(COLOR.leash, COLOR.edge, w);
+				D.Ring(rec.H, cu, cv, L, r, g, b, alpha * (0.55 + 0.4 * w), CFG.width, alpha * 0.25 * w, 0, true);
+			end
+			if ok and CFG.wake then
+				D.Rune(rec.H, cu, cv, 2.6, -now * 0.8, COLOR.awake[1], COLOR.awake[2], COLOR.awake[3], alpha * 0.75);
+			end
+		end
+	end
+	-- its ability reach, round itself
+	if CFG.reach and gx and gy then
+		local d = Dist(hx, hy, gx, gy);
+		local ok, cu, cv;
+		if d <= CFG.view then
+			ok, cu, cv = FrameAt(rec.G, gx, gy, gz or 0);
+		end
+		if ok then
+			local inside = d <= CFG.reachYd;
+			local beat = 0.5 + 0.5 * sin(now * 2 * PI * 1.5);
+			local c = COLOR.reach;
+			D.Ring(rec.G, cu, cv, CFG.reachYd, c[1], c[2], c[3],
+				alpha * (inside and (0.75 + 0.25 * beat) or 0.5),
+				CFG.width * (inside and 1.4 or 1),
+				alpha * ((CFG.glow and 0.15 or 0) + (inside and 0.25 * beat or 0)),
+				CFG.fill and alpha * (inside and 0.08 or 0.03) or 0);
+		end
+	end
+end
+
+-- ─── the next guardian: where it will come, before it comes; the way to it once it has ───────
+--
+-- The spot is rolled on the tick the lair fills, from the sim's
+-- one shared random stream (game+0x2068, drawn on by 36 systems), as up to 48 uniform tries on the
+-- ring (two passes of 24). A try 50 yd or more from you and from every lair held is taken at once; if
+-- none is, the try farthest from you and the lairs (the nearer of them) is taken. So:
+--   * where none is (small arenas: most raids, Gurubashi, Karazhan...; or wherever you stand so), it
+--     comes at the ring point farthest from you and the lairs, give or take the tries' spread: the
+--     addon marks that spot and how far off it may land. It moves as you move: you choose it;
+--   * where some of the ring is 50 yd+ from you and the lairs, each such point is as likely as the
+--     next: the addon marks the middle of each such stretch with its odds and its reach;
+--   * on every map, the best spot to stand: the one from which it comes nearest (by the same rule).
+
+local RING_N = 180;    -- the ring's points for the rule, 2 degrees apart
+local FINE_N = 360;    -- the ring's points for the prediction, 1 degree apart
+local TRIES = 24;      -- the tries it's the best of, at the least (a pass; the second adds 24 more)
+local SP = { key = nil, hx = {}, hy = {}, xs = {}, ys = {}, fx = {}, fy = {}, fc = {}, order = {}, likely = {}, held = {}, heldOk = {},
+	seenOk = {}, ok = {}, H = {}, W = {}, B = {}, P = {}, Q = {} };
+-- the lairs seen in an arena before its ground is learned, and how near a seen one a point must lie
+local LEARN_MIN, LEARN_TOL = 40, 10;
+LW.spawn = SP;
+
+-- The ring's points and the lairs held now (their spots): set again when either changes.
+-- The ring and the lairs held are taken as changed only when something moved a yard and a half: a
+-- centre or a lair's place that wavers in its last digit from line to line would otherwise start
+-- the best spot's search and the prediction over every frame (1.12's frame rate with Best spot on).
+local SETUP_TOL = 1.5;
+local function Setup(cx, cy, R)
+	local held = SP.held;
+	for i = #held, 1, -1 do
+		held[i] = nil;
+	end
+	for _, index in ipairs(S.order) do
+		local rec = S.lairs[index];
+		if rec and rec.state ~= "empty" and rec.home then
+			table.insert(held, rec.home);
+		end
+	end
+	local same = SP.cx and abs(cx - SP.cx) <= SETUP_TOL and abs(cy - SP.cy) <= SETUP_TOL and abs(R - SP.R) <= SETUP_TOL
+		and #held == #SP.hx;
+	if same then
+		for j = 1, #held do
+			if abs(held[j].x - SP.hx[j]) > SETUP_TOL or abs(held[j].y - SP.hy[j]) > SETUP_TOL then
+				same = false;
+				break;
+			end
+		end
+	end
+	if not same then
+		if not SP.cx or abs(cx - SP.cx) > 30 or abs(cy - SP.cy) > 30 then
+			SP.shown = nil;   -- another arena: its old best spot doesn't stand meanwhile
+		end
+		SP.gen = (SP.gen or 0) + 1;
+		SP.key = tostring(SP.gen);
+		for j = #SP.hx, 1, -1 do
+			SP.hx[j], SP.hy[j] = nil, nil;
+		end
+		for j = 1, #held do
+			SP.hx[j], SP.hy[j] = held[j].x, held[j].y;
+		end
+		local s2 = SPACING * SPACING;
+		for i = 1, RING_N do
+			local th = 2 * PI * (i - 1) / RING_N;
+			local x, y = cx + R * cos(th), cy + R * sin(th);
+			SP.xs[i], SP.ys[i] = x, y;
+			local good = true;
+			for j = 1, #held do
+				local dx, dy = x - held[j].x, y - held[j].y;
+				if dx * dx + dy * dy < s2 then
+					good = false;
+					break;
+				end
+			end
+			SP.heldOk[i] = good;
+		end
+		for j = 1, FINE_N do
+			local th = 2 * PI * (j - 1) / FINE_N;
+			SP.fx[j], SP.fy[j] = cx + R * cos(th), cy + R * sin(th);
+		end
+		SP.cx, SP.cy, SP.R = cx, cy, R;
+		SP.pkey = nil;
+		SP.best = nil;   -- the best spot to stand: found again, a few dozen points a frame
+	end
+	-- the stretches lairs have come at in this arena: once 40 or more were seen, a point more than
+	-- 10 degrees from all of them is taken as ground the game turns down (walls, water)
+	local _, _, _, key = ArenaCentre();
+	local spots = DB and DB.spots and DB.spots[key];
+	local n = spots and #spots or 0;
+	if SP.seenKey ~= key or SP.seenN ~= n then
+		SP.seenKey, SP.seenN = key, n;
+		SP.learned = n >= LEARN_MIN;
+		local bins = {};
+		for j = 1, n do
+			bins[spots[j]] = true;
+		end
+		for i = 1, RING_N do
+			local deg = (i - 1) * 360 / RING_N;
+			local seen = not SP.learned;
+			for dd = -LEARN_TOL, LEARN_TOL do
+				if seen then
+					break;
+				end
+				seen = bins[floor(deg + dd + 0.5) % 360] or false;
+			end
+			SP.seenOk[i] = seen;
+		end
+		SP.best = nil;
+	end
+end
+
+-- Standing at (px, py): how many ring points keep the rule (50 yd from you and the lairs), and into
+-- `ok` those it may come at (with the learned ground, when that leaves any). The count is the rule's.
+local function Allowed(px, py, ok)
+	local s2 = SPACING * SPACING;
+	local n, nl = 0, 0;
+	for i = 1, RING_N do
+		local good = SP.heldOk[i];
+		if good then
+			local dx, dy = SP.xs[i] - px, SP.ys[i] - py;
+			good = dx * dx + dy * dy >= s2;
+		end
+		if good then
+			n = n + 1;
+			if SP.learned and SP.seenOk[i] then
+				nl = nl + 1;
+			end
+		end
+		if ok then
+			ok[i] = good;
+		end
+	end
+	local learned = SP.learned and nl > 0;
+	if ok and learned then
+		for i = 1, RING_N do
+			ok[i] = ok[i] and SP.seenOk[i];
+		end
+	end
+	return n, learned and nl or n, learned;
+end
+LW.Allowed = Allowed;
+
+-- Standing at (px, py) with no ring point keeping the rule: where it comes. The ring point farthest
+-- from you and the lairs (index into fx/fy), the 90% set of where the best of TRIES tries lands (the
+-- top 1 - 0.1^(1/TRIES) of points by that distance; into SP.likely), its reach either side of the
+-- best in yards, and whether the ring is so even round you that the best isn't pinned (you stand at
+-- its middle with no lair held). Worked out again only as you move a yard.
+local function Predict(px, py)
+	local key = string.format("%.0f,%.0f;", px, py) .. SP.key;
+	if SP.pkey == key then
+		return SP.pbest, SP.pspread, SP.pflat;
+	end
+	SP.pkey = key;
+	local c, order, held = SP.fc, SP.order, SP.held;
+	local lo, hi, bi;
+	for j = 1, FINE_N do
+		local x, y = SP.fx[j], SP.fy[j];
+		local v = Dist(x, y, px, py);
+		for k = 1, #held do
+			v = min(v, Dist(x, y, held[k].x, held[k].y));
+		end
+		c[j] = v;
+		order[j] = j;
+		if not hi or v > hi then
+			hi, bi = v, j;
+		end
+		if not lo or v < lo then
+			lo = v;
+		end
+	end
+	table.sort(order, function(a, b)
+		return c[a] > c[b];
+	end);
+	local k = ceil(FINE_N * (1 - 0.1 ^ (1 / TRIES)));
+	local spread = 0;
+	for j = 1, FINE_N do
+		SP.likely[j] = false;
+	end
+	for r = 1, k do
+		local j = order[r];
+		SP.likely[j] = true;
+		local dj = abs(j - bi);
+		spread = max(spread, min(dj, FINE_N - dj));
+	end
+	SP.pbest, SP.pspread, SP.pflat = bi, spread * 2 * PI / FINE_N * SP.R, (hi - lo) < 2;
+	return SP.pbest, SP.pspread, SP.pflat;
+end
+LW.Predict = Predict;
+
+-- Standing at (px, py): how far from you the next guardian comes, by the rule. Some ring points 50 yd
+-- from you and the lairs: on average over them (the learned ground's, when it leaves any); none: the
+-- ring point farthest from you and the lairs (where the best of its tries comes). And whether that's
+-- the pinned case.
+local function SpawnDistance(px, py)
+	local s2 = SPACING * SPACING;
+	local sum, n, suml, nl = 0, 0, 0, 0;
+	for i = 1, RING_N do
+		if SP.heldOk[i] then
+			local dx, dy = SP.xs[i] - px, SP.ys[i] - py;
+			local d2 = dx * dx + dy * dy;
+			if d2 >= s2 then
+				local d = sqrt(d2);
+				sum, n = sum + d, n + 1;
+				if SP.learned and SP.seenOk[i] then
+					suml, nl = suml + d, nl + 1;
+				end
+			end
+		end
+	end
+	if nl > 0 then
+		return suml / nl, false;
+	end
+	if n > 0 then
+		return sum / n, false;
+	end
+	local best, bx, by;
+	for i = 1, RING_N do
+		local x, y = SP.xs[i], SP.ys[i];
+		local c = Dist(x, y, px, py);
+		for j = 1, #SP.held do
+			c = min(c, Dist(x, y, SP.held[j].x, SP.held[j].y));
+		end
+		if not best or c > best then
+			best, bx, by = c, x, y;
+		end
+	end
+	return Dist(bx, by, px, py), true;
+end
+LW.SpawnDistance = SpawnDistance;
+
+-- The best spot to stand: of points across the arena (its centre, then rings at 15% to 90% of the
+-- lair ring's radius, 24 round each, then a finer look round the best), the one from which it comes
+-- nearest. Twenty points a frame, so no frame stalls; found again when the lairs held change.
+local BEST_F = { 0.15, 0.3, 0.45, 0.6, 0.75, 0.9 };
+local function BestStep()
+	local w = SP.best;
+	if not w then
+		w = { cands = { { SP.cx, SP.cy } }, i = 1 };
+		for _, f in ipairs(BEST_F) do
+			local r = SP.R * f;
+			for a = 0, 23 do
+				local th = 2 * PI * a / 24;
+				table.insert(w.cands, { SP.cx + r * cos(th), SP.cy + r * sin(th) });
+			end
+		end
+		SP.best = w;
+	end
+	if w.done then
+		SP.shown = w;
+		return w;
+	end
+	local stop = min(#w.cands, w.i + 19);
+	for i = w.i, stop do
+		local c = w.cands[i];
+		local d, pinned = SpawnDistance(c[1], c[2]);
+		if not w.d or d < w.d - 1e-9 then
+			w.d, w.x, w.y, w.pinned = d, c[1], c[2], pinned;
+		end
+	end
+	w.i = stop + 1;
+	if w.i > #w.cands and not w.refined then
+		w.refined = true;
+		local step = max(2, SP.R * 0.05);
+		local bx, by = w.x, w.y;
+		for dx = -2, 2 do
+			for dy = -2, 2 do
+				local x, y = bx + dx * step, by + dy * step;
+				if (dx ~= 0 or dy ~= 0) and Dist(x, y, SP.cx, SP.cy) <= SP.R then
+					table.insert(w.cands, { x, y });
+				end
+			end
+		end
+	end
+	w.done = w.refined and w.i > #w.cands;
+	if w.done then
+		SP.shown = w;
+		return w;
+	end
+	-- still looking: the last answer stands meanwhile (no spot hopping about as it searches)
+	return SP.shown;
+end
+LW.BestStep = BestStep;
+
+-- The allowed points from where you stand, by angle; and the likely points of the prediction.
+local function BandMask(th)
+	local i = floor(((th / (2 * PI)) % 1) * RING_N + 0.5) % RING_N + 1;
+	return SP.ok[i];
+end
+local function LikelyMask(th)
+	local j = floor(((th / (2 * PI)) % 1) * FINE_N + 0.5) % FINE_N + 1;
+	return SP.likely[j];
+end
+
+-- An arrow at the screen's edge toward a ground point off the screen, and a label by it.
+local function EdgeArrow(hx, hy, hz, tx, ty, tz, text, c, a)
+	if D.Screen(tx, ty, tz) then
+		return false;
+	end
+	local W, Hh = D.ScreenSize();
+	local d = Dist(hx, hy, tx, ty);
+	local ax, ay = D.Screen(hx, hy, hz or tz);
+	local bx, by;
+	if type(AZS_ProjectWorldPoint) == "function" and d > 0.1 then
+		local step = min(6, d);
+		bx, by = AZS_ProjectWorldPoint(hx + (tx - hx) / d * step, hy + (ty - hy) / d * step, hz or tz);
+	end
+	if not (ax and bx) then
+		return false;
+	end
+	local dx, dy = bx - ax, by - ay;
+	local len = sqrt(dx * dx + dy * dy);
+	if len < 0.01 then
+		return false;
+	end
+	dx, dy = dx / len, dy / len;
+	local margin = 70;
+	local t = min((W / 2 - margin) / max(abs(dx), 1e-6), (Hh / 2 - margin) / max(abs(dy), 1e-6));
+	local x, y = W / 2 + dx * t, Hh / 2 + dy * t;
+	D.Arrow(x, y, 40, atan2(dx, dy), c[1], c[2], c[3], a);
+	D.Label(x, y - 42, text, c[1], c[2], c[3], a, 12);
+	return true;
+end
+
+-- Soft dots on the ground from you to (tx, ty, tz), a pulse running along them toward it.
+local function Path(now, hx, hy, hz, tx, ty, tz, c, a)
+	local d = Dist(hx, hy, tx, ty);
+	local gap = max(1, CFG.pathGap or 3);
+	if d < 2 * gap + 2 then
+		return;
+	end
+	local okA, au, av = FrameAt(SP.P, hx, hy, hz or tz);
+	local okB, bu, bv = FrameAt(SP.Q, tx, ty, tz);
+	local ux, uy = (tx - hx) / d, (ty - hy) / d;
+	local n = min(80, floor((d - 2 * gap) / gap));
+	local size = CFG.pathSize or 0.55;
+	for i = 1, n do
+		local s = gap + i * gap;
+		local f = s / d;
+		local wave = 0.5 + 0.5 * cos((s / 18 - now * 1.6) * 2 * PI);
+		local aa = a * (0.35 + 0.65 * wave);
+		-- the near half on your ground, the far half on its own (they may stand at other heights)
+		if f < 0.5 and okA then
+			D.Ground(SP.P, D.T.disc, au + ux * s, av + uy * s, size, 0, c[1], c[2], c[3], aa, "ADD", "ARTWORK");
+		elseif okB then
+			D.Ground(SP.Q, D.T.disc, bu - ux * (d - s), bv - uy * (d - s), size, 0, c[1], c[2], c[3], aa, "ADD", "ARTWORK");
+		end
+	end
+end
+
+local function LairHeight(hz)
+	local zs, zn = 0, 0;
+	for _, index in ipairs(S.order) do
+		local l = S.lairs[index];
+		if l and l.home and l.home.z then
+			zs, zn = zs + l.home.z, zn + 1;
+		end
+	end
+	return zn > 0 and zs / zn or hz or 0;
+end
+
+-- A place the next guardian may come, marked: a ring of `size` yd and a rune there, a label over it,
+-- an arrow to it while it's off the screen (`arrow`: its text); where it would wake, with the wake
+-- rings on.
+-- Its ring, rune and wake ring are laid once and kept (Draw.lua D.KeepAround) while they look the
+-- same on the screen to a pixel and a half; the beat only fades the lot (one call a frame), and the
+-- rune stands still. Until 1.13 every piece was set again every frame for the beat and the turning
+-- rune, a couple of hundred calls a frame.
+local MARK_KEYS = {};
+local function Mark(now, hx, hy, hz, px, py, z, label, size, arrow, beat, alpha, faint)
+	local c = COLOR.new;
+	local a = alpha * (faint and 0.7 or 1);
+	local ok, pu, pv = FrameAt(SP.W, px, py, z);
+	if ok then
+		SP.marks = (SP.marks or 0) + 1;
+		local key = MARK_KEYS[SP.marks];
+		if not key then
+			key = "lairwatch-mark-" .. SP.marks;
+			MARK_KEYS[SP.marks] = key;
+		end
+		local wakeR = CFG.wake and CFG.wakeYd or 0;
+		local wc = COLOR.asleep;
+		if D.KeepAround(key, SP.W, pu, pv, max(size, wakeR), a * (0.8 + 0.2 * beat), 1.5, size * 1000 + wakeR,
+			CFG.width * 100, c[1] * 1e6 + c[2] * 1e3 + c[3], wc[1] * 1e6 + wc[2] * 1e3 + wc[3]) == false then
+			D.Ring(SP.W, pu, pv, size, c[1], c[2], c[3], 1, CFG.width * 1.6, 0.18, 0);
+			D.Rune(SP.W, pu, pv, size * 0.65, 0, c[1], c[2], c[3], 0.9);
+			if CFG.wake then
+				D.Ring(SP.W, pu, pv, CFG.wakeYd, wc[1], wc[2], wc[3], 0.4, CFG.width, 0, 0, true);
+			end
+			D.Done();
+		end
+	end
+	if CFG.text and label then
+		local sx, sy = D.Screen(px, py, z + 4);
+		if sx then
+			D.Label(sx, sy, label, c[1], c[2], c[3], a, 12);
+		end
+	end
+	if CFG.predArrow and arrow then
+		EdgeArrow(hx, hy, hz, px, py, z, arrow, c, a * 0.9);
+	end
+end
+
+-- The stretches of the ring in SP.ok: { first point, length } each; and whether it's all of it.
+local function Stretches()
+	local segs, start = {}, nil;
+	for i = 1, RING_N do
+		if not SP.ok[i] then
+			start = i;
+			break;
+		end
+	end
+	if not start then
+		return segs, true;
+	end
+	local i, seen = start, 0;
+	while seen < RING_N do
+		if SP.ok[i] then
+			local first, len = i, 0;
+			while SP.ok[i] and seen < RING_N do
+				len, seen = len + 1, seen + 1;
+				i = i % RING_N + 1;
+			end
+			table.insert(segs, { first, len });
+		else
+			seen, i = seen + 1, i % RING_N + 1;
+		end
+	end
+	return segs, false;
+end
+
+-- A stretch's middle on the ground (between two ring points when it has an even number of them).
+local function Middle(first, len)
+	local th = ((first - 1) + (len - 1) / 2) * 2 * PI / RING_N;
+	return SP.cx + SP.R * cos(th), SP.cy + SP.R * sin(th);
+end
+
+-- How far either side of its middle a stretch of `len` ring points reaches, in yards along the ring.
+local function Reach(len)
+	return (len - 1) / 2 * 2 * PI / RING_N * SP.R;
+end
+
+-- The best spot to stand, marked in green, with how near the guardian comes from there and from you.
+local function DrawBest(w, now, hx, hy, hz, z, beat, alpha)
+	if not (w and w.x) then
+		return;
+	end
+	local gc = COLOR.wait;
+	local here = Dist(hx, hy, w.x, w.y) <= 5;
+	local ok, wu, wv = FrameAt(SP.B, w.x, w.y, z);
+	if ok then
+		-- laid once and kept (as Mark); the beat fades it, the rune stands still
+		if D.KeepAround("lairwatch-best", SP.B, wu, wv, 3, alpha * (here and 1 or 0.75 + 0.25 * beat), 1.5, here and 1 or 0,
+			CFG.width * 100, gc[1] * 1e6 + gc[2] * 1e3 + gc[3]) == false then
+			D.Ring(SP.B, wu, wv, 3, gc[1], gc[2], gc[3], here and 0.95 or 0.9, CFG.width * (here and 1.6 or 1.3), here and 0.35 or 0.2, 0);
+			D.Rune(SP.B, wu, wv, 2, 0, gc[1], gc[2], gc[3], 0.8);
+			D.Done();
+		end
+	end
+	if CFG.text then
+		local sx, sy = D.Screen(w.x, w.y, z + 3);
+		if sx then
+			-- how near it comes from where you are: worked out again as you move half a yard
+			local bl = SP.bl;
+			if not bl then
+				bl = {};
+				SP.bl = bl;
+			end
+			if bl.key ~= SP.key or not bl.x or abs(bl.x - hx) > 0.5 or abs(bl.y - hy) > 0.5 then
+				bl.key, bl.x, bl.y = SP.key, hx, hy;
+				bl.mine = floor(SpawnDistance(hx, hy) + 0.5);
+			end
+			local d = floor(w.d + 0.5);
+			if bl.d ~= d or bl.mineT ~= bl.mine or bl.here ~= here or bl.pinned ~= w.pinned then
+				bl.d, bl.mineT, bl.here, bl.pinned = d, bl.mine, here, w.pinned;
+				bl.text = string.format("%s\nit comes ~%d yd from here%s\n(from where you are: ~%d)",
+					here and "you're on the best spot" or "best spot", d,
+					w.pinned and ", where it's farthest from you" or " on average", bl.mine);
+			end
+			D.Label(sx, sy, bl.text, gc[1], gc[2], gc[3], alpha, 12);
+		end
+	end
+	if CFG.predArrow and not here then
+		EdgeArrow(hx, hy, hz, w.x, w.y, z, "best spot", gc, alpha * 0.85);
+	end
+end
+
+-- Before it comes, from 30 s out, on every map (each case is the game's own rule):
+--   * no ring point is 50 yd from you and the lairs: it comes where it's farthest from you and the
+--     lairs, to a few yards: one mark ("pinned");
+--   * the points that are lie in one stretch: it comes in it, any point alike: one mark at its
+--     middle with its reach ("stretch");
+--   * in several stretches: a mark at each one's middle with its odds and reach ("spread");
+--   * all of the ring: anywhere on it ("anywhere");
+--   and the best spot to stand, in green.
+local function DrawNext(now, hx, hy, hz, alpha)
+	local rec, left = Soonest();
+	if not ((CFG.band or CFG.best or CFG.arcs) and rec and left and left <= CFG.bandSoon) then
+		SP.mode = nil;
+		return;
+	end
+	local cx, cy = ArenaCentre();
+	local R = RingRadius();
+	if not (cx and R) then
+		SP.mode = nil;
+		return;
+	end
+	Setup(cx, cy, R);
+	SP.marks = 0;
+	local w = CFG.best and BestStep() or nil;
+	local marks = CFG.band;
+	local z = LairHeight(hz);
+	local k = Clamp(1 - left / max(1, CFG.bandSoon));
+	local beat = 0.5 + 0.5 * sin(now * 2 * PI * (0.5 + 1.5 * k));
+	local c = COLOR.new;
+	local nrule, n, learned = Allowed(hx, hy, SP.ok);
+	local ok, cu, cv = FrameAt(SP.H, cx, cy, z);
+	local when = Clock(left);
+	if nrule == 0 then
+		SP.mode, SP.places = "pinned", 1;
+		local bi, spread, flat = Predict(hx, hy);
+		if ok and CFG.arcs then
+			D.Arc(SP.H, cu, cv, R, CFG.width * 1.6, c[1], c[2], c[3], alpha * (0.6 + 0.35 * k), false, LikelyMask);
+		end
+		if marks then Mark(now, hx, hy, hz, SP.fx[bi], SP.fy[bi], z, string.format("next guardian here · %s\n%s\nit comes where it's farthest from you and the lairs", when,
+			flat and "you're at the middle: step aside and it comes opposite you" or string.format("within ~%d yd (9 in 10)", max(1, ceil(spread)))),
+			4, "next guardian · " .. when, beat, alpha); end
+	else
+		local segs, whole = Stretches();
+		-- (anywhere on the ring: the ring itself is the mark, so it's drawn with the marks on even
+		-- with the lair ring's arcs off)
+		if ok and (CFG.arcs or (marks and whole)) then
+			D.Arc(SP.H, cu, cv, R, CFG.width * (1 + 0.4 * k), c[1], c[2], c[3], alpha * (0.5 + 0.4 * k), false, BandMask);
+		end
+		local star = learned and " (from the lairs seen here)" or "";
+		if whole then
+			-- Every ring point is 50 yd from you and the lairs (a large map, or you near its middle):
+			-- it may come anywhere on the ring. Until 1.12 that drew no mark at all, only a label with
+			-- the labels on, so on a large map nothing showed until you went back far enough toward
+			-- the ring to rule part of it out. Now the nearest place it can come is marked (faintly,
+			-- as it's no more likely than the rest), with its label and an arrow to it off the screen.
+			SP.mode, SP.places = "anywhere", 1;
+			if marks then
+				local bi, bd;
+				for i = 1, RING_N do
+					local d = Dist(SP.xs[i], SP.ys[i], hx, hy);
+					if not bd or d < bd then
+						bi, bd = i, d;
+					end
+				end
+				Mark(now, hx, hy, hz, SP.xs[bi], SP.ys[bi], z, string.format("next guardian: anywhere on this ring · %s\nnearest it can come: ~%d yd", when,
+					floor(bd + 0.5)), 4, "next guardian · anywhere on the ring · " .. when, beat, alpha, true);
+			end
+		elseif #segs == 1 then
+			SP.mode, SP.places = "stretch", 1;
+			local first, len = segs[1][1], segs[1][2];
+			local mx, my = Middle(first, len);
+			if marks then
+				Mark(now, hx, hy, hz, mx, my, z, string.format("next guardian here · %s\nwithin ~%d yd either side%s", when,
+					max(1, ceil(Reach(len))), star), 4, "next guardian · " .. when, beat, alpha);
+			end
+		else
+			SP.mode = "spread";
+			local top = 0;
+			for _, sg in ipairs(segs) do
+				top = max(top, sg[2]);
+			end
+			local places, toldTop = 0, false;
+			for _, sg in ipairs(segs) do
+				local first, len = sg[1], sg[2];
+				local share = len / n;
+				if share >= 0.04 then
+					places = places + 1;
+					local mx, my = Middle(first, len);
+					local isTop = len == top and not toldTop;
+					toldTop = toldTop or isTop;
+					if marks then Mark(now, hx, hy, hz, mx, my, z,
+						string.format("%snext guardian: %d%% here%s\nwithin ~%d yd either side", isTop and (when .. " · ") or "",
+							floor(share * 100 + 0.5), star, max(1, ceil(Reach(len)))),
+						isTop and 4 or 3, isTop and string.format("next guardian · %d%% · %s", floor(share * 100 + 0.5), when) or nil,
+						beat, alpha, not isTop); end
+				end
+			end
+			SP.places = places;
+		end
+	end
+	if w then
+		DrawBest(w, now, hx, hy, hz, z, beat, alpha);
+	end
+end
+
+-- Once it has come: the way to it on the ground, and an arrow while it's off the screen, until you're
+-- within its ability reach or 15 s have gone.
+local function DrawCome(now, hx, hy, hz, alpha)
+	for index, at in pairs(S.came) do
+		local rec = S.lairs[index];
+		local age = now - at;
+		local home = rec and rec.home;
+		local life = max(1, CFG.pathTime or 15);
+		if age > life or not home or Dist(hx, hy, home.x, home.y) <= (CFG.pathStopYd or 30) then
+			S.came[index] = nil;
+		elseif age >= 0 then
+			local c = COLOR.path;
+			local fade = alpha * min(1, (life - age) / 2);
+			if CFG.path then
+				Path(now, hx, hy, hz, home.x, home.y, home.z, c, fade * 0.9);
+			end
+			if CFG.arrow then
+				EdgeArrow(hx, hy, hz, home.x, home.y, home.z,
+					string.format("%s %d yd", rec.name or "Guardian", floor(Dist(hx, hy, home.x, home.y) + 0.5)), c, fade);
+			end
+		end
+	end
+end
+
+local EMPTY = {};
+local function DrawFrame()
+	if not CFG then
+		return;
+	end
+	D.Begin();
+	if S.test and GetTime() > S.test.ends then
+		LW.EndTest();
+	end
+	Sync();
+	if Active() and ReadHero() then
+		RefreshGuids();
+		local now = GetTime();
+		local hx, hy, hz, alpha = S.hero.x, S.hero.y, S.hero.z, CFG.alpha;
+		for _, index in ipairs(LW.RINGS_SHELVED and EMPTY or S.order) do
+			local rec = S.lairs[index];
+			if rec then
+				if rec.state == "asleep" and rec.home then
+					DrawAsleep(rec, now, hx, hy, alpha);
+				elseif rec.state == "awake" then
+					DrawAwake(rec, now, hx, hy, alpha);
+				end
+			end
+		end
+		DrawNext(now, hx, hy, hz, alpha);
+		DrawCome(now, hx, hy, hz, alpha);
+	end
+	-- your own skills' telegraphs (Telegraphs.lua), with or without lairs
+	if LW.tele then
+		LW.tele.Frame();
+	end
+	-- the goblin portal's ring (Portals.lua)
+	if LW.portals then
+		LW.portals.Frame();
+	end
+	-- the chests' rings (Chests.lua)
+	if LW.chests then
+		LW.chests.Frame();
+	end
+	D.Finish();
+end
+LW.DrawFrame = DrawFrame;
+
+-- ─── the panel: each lair, and when the empty ones fill ──────────────────────────────────────
+
+local panel = CreateFrame("Frame", "LairWatchPanel", UIParent);
+panel:SetWidth(250);
+panel:SetHeight(44);
+panel:SetPoint("TOPRIGHT", UIParent, "TOPRIGHT", -210, -200);
+panel:SetFrameStrata("LOW");
+panel:SetMovable(true);
+panel:SetClampedToScreen(true);
+panel:RegisterForDrag("LeftButton");
+panel:Hide();
+LW.panel = panel;
+
+local BOX_FONT = "Fonts\\FRIZQT__.TTF";
+local BAR_TEX = "Interface\\TargetingFrame\\UI-StatusBar";
+
+-- the title, and the next guardian's countdown under it in large type
+panel.title = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal");
+panel.title:SetPoint("TOPLEFT", panel, "TOPLEFT", 9, -7);
+panel.title:SetJustifyH("LEFT");
+panel.title:SetText("Guardian lairs");
+panel.headLeft = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlight");
+panel.headLeft:SetJustifyH("LEFT");
+panel.headRight = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlight");
+panel.headRight:SetJustifyH("RIGHT");
+panel.rows = {};
+
+local function Row(i)
+	local row = panel.rows[i];
+	if not row then
+		row = {};
+		row.left = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall");
+		row.left:SetJustifyH("LEFT");
+		row.right = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall");
+		row.right:SetJustifyH("RIGHT");
+		row.barBg = panel:CreateTexture(nil, "BORDER");
+		row.barBg:SetTexture(BAR_TEX);
+		row.bar = panel:CreateTexture(nil, "ARTWORK");
+		row.bar:SetTexture(BAR_TEX);
+		panel.rows[i] = row;
+	end
+	return row;
+end
+
+local function HideRow(row)
+	row.left:Hide();
+	row.right:Hide();
+	row.bar:Hide();
+	row.barBg:Hide();
+end
+
+local function SavePanel()
+	local point, _, rel, x, y = panel:GetPoint(1);
+	DB.panelPos = { point, rel, x, y };
+end
+
+-- The box's look, from the settings: its size, background, border and type.
+local boxLook;
+local function ApplyPanel()
+	if not CFG then
+		return;
+	end
+	panel:SetScale(max(0.4, min(3, CFG.panelScale or 1)));
+	local border = CFG.boxBorder ~= false;
+	if boxLook ~= border then
+		panel:SetBackdrop({
+			bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+			edgeFile = border and "Interface\\Tooltips\\UI-Tooltip-Border" or nil, edgeSize = 12, tile = true, tileSize = 16,
+			insets = { left = 3, right = 3, top = 3, bottom = 3 },
+		});
+		boxLook = border;
+	end
+	panel:SetBackdropColor(0.05, 0.04, 0.03, CFG.panelAlpha or 0.8);
+	panel:SetBackdropBorderColor(1, 0.66, 0.2, min(1, (CFG.panelAlpha or 0.8) + 0.1));
+	panel:EnableMouse(not CFG.locked);
+	panel:SetWidth(max(160, min(500, CFG.boxWidth or 250)));
+	panel.title:SetFont(BOX_FONT, (CFG.boxFontSize or 11) + 2);
+	panel.headLeft:SetFont(BOX_FONT, (CFG.boxFontSize or 11) + 1, "OUTLINE");
+	panel.headRight:SetFont(BOX_FONT, CFG.boxHeadSize or 20, "OUTLINE");
+	panel.font = nil;   -- the rows take their type again on the next update
+end
+LW.ApplyPanel = ApplyPanel;
+
+local function PlacePanel()
+	panel:ClearAllPoints();
+	local p = DB and DB.panelPos;
+	if p and p[1] then
+		panel:SetPoint(p[1], UIParent, p[2] or p[1], p[3] or 0, p[4] or 0);
+	else
+		panel:SetPoint("TOPRIGHT", UIParent, "TOPRIGHT", -210, -200);
+	end
+	ApplyPanel();
+end
+LW.PlacePanel = PlacePanel;
+
+panel:SetScript("OnDragStart", function(self)
+	if CFG and not CFG.locked then
+		self:StartMoving();
+	end
+end);
+panel:SetScript("OnDragStop", function(self)
+	self:StopMovingOrSizing();
+	if DB then
+		SavePanel();
+	end
+end);
+panel:SetScript("OnEnter", function(self)
+	if not CFG then
+		return;
+	end
+	GameTooltip:SetOwner(self, "ANCHOR_LEFT");
+	GameTooltip:AddLine("Timers");
+	GameTooltip:AddLine("Each guardian lair: asleep, awake, or empty with the time until it takes its next guardian (3:00 after one is slain, 2:30 from Heroic II up). The bars fill as that time runs out.", 1, 1, 1, true);
+	GameTooltip:AddLine("The goblin portal: the time before it closes (25 sec on the run clock), when it came while LairWatch watched. The rift: the crystals gathered. The cursed chest: the time before it crumbles (40 sec). After a victory: the time left to claim the victory chests.", 0.4, 1, 0.45, true);
+	GameTooltip:AddLine("Drag to move. /lairs for options.", 0.6, 0.6, 0.6);
+	GameTooltip:Show();
+end);
+panel:SetScript("OnLeave", function()
+	GameTooltip:Hide();
+end);
+
+-- The lairs in the box's order: by number, or by what comes first (awake, then asleep nearest,
+-- then empty soonest).
+local sorted, sortKey = {}, setmetatable({}, { __mode = "k" });
+local function Ordered(hero)
+	for i = #sorted, 1, -1 do
+		sorted[i] = nil;
+	end
+	for _, index in ipairs(S.order) do
+		local rec = S.lairs[index];
+		if rec and (rec.state == "asleep" and CFG.boxAsleep ~= false or rec.state == "awake" and CFG.boxAwake ~= false
+				or rec.state ~= "asleep" and rec.state ~= "awake" and CFG.boxEmpty ~= false) then
+			table.insert(sorted, rec);
+			if CFG.boxSort == "time" then
+				if rec.state == "awake" then
+					sortKey[rec] = -1e6;
+				elseif rec.state == "asleep" then
+					local d = hero and rec.home and Dist(hero.x, hero.y, rec.home.x, rec.home.y);
+					sortKey[rec] = -1e5 + (d or 1e4);
+				else
+					sortKey[rec] = Remaining(rec) or 1e6;
+				end
+			else
+				sortKey[rec] = rec.index or index;
+			end
+		end
+	end
+	table.sort(sorted, function(a, b)
+		if sortKey[a] == sortKey[b] then
+			return (a.index or 0) < (b.index or 0);
+		end
+		return sortKey[a] < sortKey[b];
+	end);
+	return sorted;
+end
+
+local function SetBar(row, y, frac, c, w)
+	if not frac then
+		row.bar:Hide();
+		row.barBg:Hide();
+		return 0;
+	end
+	local h = CFG.boxBarHeight or 4;
+	local inner = w - 20;
+	row.barBg:ClearAllPoints();
+	row.barBg:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, y);
+	row.barBg:SetWidth(inner);
+	row.barBg:SetHeight(h);
+	row.barBg:SetVertexColor(0, 0, 0, 0.5);
+	row.barBg:Show();
+	local f = max(0, min(1, frac));
+	row.bar:ClearAllPoints();
+	row.bar:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, y);
+	row.bar:SetWidth(max(1, inner * f));
+	row.bar:SetHeight(h);
+	row.bar:SetVertexColor(c[1], c[2], c[3], 0.9);
+	row.bar:Show();
+	return h + 2;
+end
+
+local function UpdatePanel()
+	local extra = LW.portals and LW.portals.Rows(CFG) or {};
+	if LW.chests then
+		extra = LW.chests.Rows(CFG, extra);
+	end
+	if not (CFG and CFG.panel and Active() and (#S.order > 0 or #extra > 0)) then
+		if panel:IsShown() then
+			panel:Hide();
+		end
+		return;
+	end
+	if not panel:IsShown() then
+		panel:Show();
+	end
+	local fs = CFG.boxFontSize or 11;
+	local ts = CFG.boxTimeSize or 13;
+	local rowH = max(fs, ts) + 4;
+	local w = panel:GetWidth();
+	if w <= 0 then
+		w = CFG.boxWidth or 250;
+	end
+	local y = -7;
+	-- the title
+	if CFG.boxTitle ~= false then
+		panel.title:Show();
+		y = y - (fs + 6);
+	else
+		panel.title:Hide();
+	end
+	local hero = ReadHero() and S.hero;
+	local now = GetTime();
+	local soonest = Soonest();
+	-- the next guardian, in large type at the top
+	local headLeft = soonest and Remaining(soonest);
+	if CFG.boxNext ~= false and headLeft then
+		local soon = headLeft <= (CFG.nextTimerSoon or 10);
+		local c = soon and COLOR.timerSoon or COLOR.timer;
+		panel.headLeft:ClearAllPoints();
+		panel.headLeft:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, y - 4);
+		panel.headLeft:SetText("Next guardian");
+		panel.headLeft:SetTextColor(c[1], c[2], c[3], 1);
+		panel.headRight:ClearAllPoints();
+		panel.headRight:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, y);
+		panel.headRight:SetText(Clock(headLeft));
+		panel.headRight:SetTextColor(c[1], c[2], c[3], 1);
+		panel.headLeft:Show();
+		panel.headRight:Show();
+		y = y - ((CFG.boxHeadSize or 20) + 6);
+	else
+		panel.headLeft:Hide();
+		panel.headRight:Hide();
+	end
+	local refont = panel.font ~= fs .. ":" .. ts;
+	panel.font = fs .. ":" .. ts;
+	local n = 0;
+	local function Put(name, status, c, frac, barC)
+		n = n + 1;
+		local row = Row(n);
+		if refont then
+			row.left:SetFont(BOX_FONT, fs);
+			row.right:SetFont(BOX_FONT, ts, "OUTLINE");
+		end
+		row.left:ClearAllPoints();
+		row.left:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, y - max(0, ts - fs) / 2);
+		row.right:ClearAllPoints();
+		row.right:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, y);
+		row.left:SetText(Hex(c[1], c[2], c[3]) .. name .. "|r");
+		row.right:SetText(status);
+		row.left:Show();
+		row.right:Show();
+		y = y - rowH;
+		y = y - SetBar(row, y + 1, CFG.boxBars ~= false and frac or nil, barC or c, w);
+	end
+	for _, rec in ipairs(Ordered(hero)) do
+		local index = rec.index;
+		local name, status, c, frac, barC;
+		if rec.state == "asleep" then
+			c = COLOR.asleep;
+			name = rec.name or "Guardian";
+			local d = hero and rec.home and Dist(hero.x, hero.y, rec.home.x, rec.home.y);
+			if CFG.boxWakeWarn and d and d - CFG.wakeYd <= CFG.warnYd then
+				status = Hex(COLOR.hot[1], COLOR.hot[2], COLOR.hot[3]) .. (d > CFG.wakeYd and string.format("wakes in %d yd", ceil(d - CFG.wakeYd)) or "waking") .. "|r";
+			else
+				status = "asleep" .. (CFG.boxDist ~= false and d and string.format(" · %d yd", floor(d + 0.5)) or "");
+			end
+		elseif rec.state == "awake" then
+			c = COLOR.awake;
+			name = rec.name or "Guardian";
+			local gx, gy = GuardianAt(rec, now);
+			local d = hero and gx and Dist(hero.x, hero.y, gx, gy);
+			local hp = CFG.boxHP ~= false and rec.hp and rec.hpm and rec.hpm > 0 and string.format(" · %d%%", floor(100 * rec.hp / rec.hpm + 0.5)) or "";
+			status = "AWAKE" .. hp .. (CFG.boxDist ~= false and d and string.format(" · %d yd", floor(d + 0.5)) or "");
+			if CFG.boxHP ~= false and rec.hp and rec.hpm and rec.hpm > 0 then
+				frac, barC = rec.hp / rec.hpm, COLOR.awake;
+			end
+		else
+			local next = rec == soonest;
+			c = next and COLOR.new or COLOR.empty;
+			name = "Lair " .. index .. (next and " (next)" or "");
+			local left = Remaining(rec);
+			if left then
+				local soon = left <= 10;
+				if next and SP.mode and CFG.band and CFG.panelHint then
+					name = name .. ((SP.mode == "pinned" or SP.mode == "stretch") and " · spot marked"
+						or SP.mode == "spread" and string.format(" · %d places", SP.places or 0)
+						or " · anywhere");
+				end
+				local tc = soon and COLOR.timerSoon or next and COLOR.new or COLOR.timer;
+				status = Hex(tc[1], tc[2], tc[3]) .. Clock(left) .. "|r";
+				rec.barMax = max(rec.barMax or 0, left);
+				if rec.barMax > 0 then
+					frac, barC = 1 - left / rec.barMax, soon and COLOR.timerSoon or COLOR.bar;
+				end
+			else
+				status = "empty";
+			end
+		end
+		Put(name, status, c, frac, barC);
+	end
+	-- the goblin portal, the treasury and the rift (Portals.lua), the chests (Chests.lua)
+	for _, e in ipairs(extra) do
+		local c = COLOR[e[3]] or COLOR.portal;
+		local status = e[2];
+		if e[3] == "portal" or e[3] == "portalSoon" then
+			status = Hex(c[1], c[2], c[3]) .. status .. "|r";
+		end
+		Put(e[1], status, c, e[4], c);
+	end
+	for i = n + 1, #panel.rows do
+		HideRow(panel.rows[i]);
+	end
+	panel:SetHeight(-y + 6);
+end
+LW.UpdatePanel = UpdatePanel;
+
+local since = 0;
+local ticker = CreateFrame("Frame");
+ticker:SetScript("OnUpdate", function(_, elapsed)
+	since = since + (elapsed or 0);
+	if since < 0.1 then
+		return;
+	end
+	since = 0;
+	if CFG then
+		Sync();
+		UpdatePanel();
+	end
+end);
+
+-- ─── a test: made-up lairs round you, to see the look anywhere ───────────────────────────────
+
+function LW.StartTest()
+	if not ReadHero() then
+		Print("no hero position yet: try again in the world.");
+		return;
+	end
+	local h = S.hero;
+	local now = GetTime();
+	-- a small made-up arena (lair ring 30 yd, its centre 10 yd from you), so the next guardian's spot
+	-- is pinned and shown
+	S.test = { ends = now + 45, start = now, cx = h.x - 6, cy = h.y + 8, ring = 30,
+		saved = { lairs = S.lairs, order = S.order, flash = S.flash, came = S.came } };
+	S.lairs, S.flash, S.came = {}, {}, {};
+	local function Lair(index, th)
+		local rec = { index = index, H = {}, G = {} };
+		if th then
+			rec.home = { x = S.test.cx + S.test.ring * cos(th), y = S.test.cy + S.test.ring * sin(th), z = h.z };
+		end
+		S.lairs[index] = rec;
+		return rec;
+	end
+	-- on that ring
+	local a = Lair(1, 0.45);
+	a.state, a.id, a.name, a.sure, a.ever = "asleep", 1, "Sleeping Guardian", true, true;
+	local b = Lair(2, 3.1);
+	b.state, b.id, b.name, b.sure, b.ever, b.hp, b.hpm = "awake", 2, "Angry Guardian", true, true, 63, 100;
+	b.testOrbit = 14;
+	local c = Lair(3);
+	c.state, c.id, c.left, c.ever = "empty", 0, 18, true;
+	local e = Lair(4);
+	e.state, e.id, e.left = "empty", 0, 75;
+	S.flash[1] = now + 0.5;
+	Sort();
+	Print("test: a sleeping guardian, an awake one circling its lair, and two empty lairs; the next guardian's spot (gold mark) in 0:18, moving as you move; a goblin portal with its 25 seconds; and a cache, a boss chest and a cursed chest with its 40 seconds. 45 s; /lairs test again stops it. The rings round guardians are off: /lairs wake, /lairs reach.");
+end
+
+function LW.EndTest()
+	local saved = S.test and S.test.saved;
+	S.test = nil;
+	if saved then
+		S.lairs, S.order, S.flash, S.came = saved.lairs, saved.order, saved.flash, saved.came;
+	end
+	S.stamp = nil;   -- read the real line again
+end
+
+-- ─── commands ────────────────────────────────────────────────────────────────────────────────
+
+local function OnOff(v)
+	return v and "|cff40ff40on|r" or "|cffff4040off|r";
+end
+
+local function Help()
+	Print("v" .. LW.VERSION .. " — the guardians' lairs. /lairs alone opens the settings (or the minimap button). Commands:");
+	Print("  on | off — everything; test — made-up lairs round you for 45 s");
+	Print("  cursor — tries the cursor swap a few ways, to see which works");
+	Print(string.format("  wake [yd] — the wake ring %s (%g yd); reach [yd] — the ability ring %s (%g yd)", OnOff(CFG.wake), CFG.wakeYd, OnOff(CFG.reach), CFG.reachYd));
+	local L, how = LeashYd();
+	Print(string.format("  leash [yd | auto | forget] — the leash ring %s (%s)", OnOff(CFG.leash), L and string.format("%g yd, %s", L, how) or "no size yet"));
+	Print(string.format("  band [s] — the next guardian's spot %s, from %g s before it; arcs %s — the lair ring's stretches and odds", OnOff(CFG.band), CFG.bandSoon, OnOff(CFG.arcs)));
+	Print(string.format("  width <1-8> — the rings' line (%g); arrow %s, glow %s, fill %s, text %s, panel %s — toggles", CFG.width, OnOff(CFG.arrow), OnOff(CFG.glow), OnOff(CFG.fill), OnOff(CFG.text), OnOff(CFG.panel)));
+	Print(string.format("  pointer [gold | steel | bob | name | distance] — the arrow to the nearest guardian %s (the %s one; bob %s, name %s, distance %s)",
+		OnOff(CFG.pointer), CFG.pointerStyle or "gold", OnOff(CFG.pointerBob), OnOff(CFG.pointerName), OnOff(CFG.pointerDist)));
+	Print("  spots [forget] — where lairs have come, per arena; lock / unlock the panel; alpha <0.1-1>; status — what it sees; reset — the default settings");
+	Print(string.format("  tele [on | off | status] — your skills' telegraphs %s; tele alone opens their window", OnOff(CFG.tele)));
+	Print("  sound [on | off | status] — your own sounds for skills; sound alone opens the Sounds page");
+end
+
+local function LeashReport()
+	local L, how = LeashYd();
+	if L then
+		Print(string.format("leash ring: %g yd (%s).", L, how == "set" and "set by you" or how == "seen" and "seen in play" or how));
+	else
+		Print("leash ring: no size. There's no leash: nothing sends an awake guardian home. Set one with /lairs leash <yd>.");
+	end
+	local seen = DB.leashSeen or {};
+	if #seen > 0 then
+		local parts = {};
+		for i = 1, #seen do
+			table.insert(parts, string.format("%g", seen[i].d));
+		end
+		Print(string.format("seen: a guardian went back to sleep %d time(s), you this far from its lair (yd): %s.", #seen, table.concat(parts, ", ")));
+	else
+		Print("seen: no guardian has gone back to sleep while you were away from its lair.");
+	end
+	if DB.chaseMax and DB.chaseMax > 0 then
+		Print(string.format("farthest: %s stayed awake while you were %d yd from its lair.", DB.chaseName or "a guardian", DB.chaseMax));
+	end
+end
+
+local function Status()
+	local ph = type(AZS_GetPhase) == "function" and AZS_GetPhase();
+	Print(string.format("phase %s, %d lair(s), drawing on %s, projection %s.", tostring(ph), #S.order, tostring(S.hook),
+		type(AZS_ProjectWorldPoint) == "function" and "ok" or "MISSING"));
+	local cx, cy, a = ArenaCentre();
+	local R, how = RingRadius();
+	local z = type(AZS_ZONE) == "table" and AZS_ZONE or {};
+	Print(string.format("arena %s, centre %s, spawn ring %s (zone line acx %s acy %s ar %s).",
+		a and string.format("%s (radius %g in the zone data)", a.zone, a.r) or "not in the zone data",
+		cx and string.format("%.1f, %.1f", cx, cy) or "not known yet",
+		R and string.format("%.1f yd, %s", R, how == "seen" and string.format("from %d lair(s) seen", #S.radii) or how == "data" and "from the zone data" or tostring(how)) or "not known yet",
+		tostring(z.acx), tostring(z.acy), tostring(z.ar)));
+	local _, _, _, akey = ArenaCentre();
+	local seen = akey and DB.spots and DB.spots[akey];
+	Print(string.format("lairs seen in this arena: %d (from 40 the odds leave out ground no lair has come on).", seen and #seen or 0));
+	for _, c in ipairs(DB.ringChecks or {}) do
+		Print(string.format("  ring check, %s: data %g yd, lairs %g yd.", tostring(c.zone), c.data, c.seen));
+	end
+	for _, index in ipairs(S.order) do
+		local rec = S.lairs[index];
+		local left = Remaining(rec);
+		Print(string.format("  lair %d: %s %s id %s%s%s", index, rec.state or "?", rec.name or "", tostring(rec.id),
+			rec.home and string.format(" at %.1f, %.1f, %.1f%s", rec.home.x, rec.home.y, rec.home.z or 0, rec.sure and "" or " (first seen awake)") or "",
+			left and string.format(", %s left", Clock(left)) or ""));
+	end
+	local t = D.timing;
+	if t.n > 0 then
+		Print(string.format("drawing: %.3f ms a frame on average, %.3f ms at most, %d pieces now.", t.sum / t.n, t.most, D.count or 0));
+	end
+end
+
+local function SetNumber(key, arg, lo, hi)
+	local n = tonumber(arg);
+	if n and n >= lo and n <= hi then
+		CFG[key] = n;
+		return true;
+	end
+	return false;
+end
+
+-- /lairs <word>: the on/off settings, by the word typed
+local TOGGLES = { panel = "panel", text = "text", fill = "fill", glow = "glow", arrow = "arrow", arcs = "arcs", pop = "pop",
+	labels = "lairText", best = "best", path = "path", line = "path", marks = "band", predarrow = "predArrow", hint = "panelHint",
+	minimap = "minimap" };
+
+SLASH_LAIRWATCH1 = "/lairs";
+SLASH_LAIRWATCH2 = "/lw";
+SlashCmdList["LAIRWATCH"] = function(msg)
+	if not CFG then
+		return;
+	end
+	local cmd, arg = string.match(string.lower(msg or ""), "^%s*(%S*)%s*(.-)%s*$");
+	if cmd == "" or cmd == "options" or cmd == "settings" or cmd == "config" then
+		if LW.ToggleOptions then
+			LW.ToggleOptions();
+		else
+			Help();
+		end
+	elseif cmd == "help" then
+		Help();
+	elseif cmd == "on" or cmd == "off" then
+		CFG.enabled = (cmd == "on");
+		Print("lairs " .. OnOff(CFG.enabled) .. ".");
+	elseif cmd == "wake" or cmd == "reach" then
+		local key = cmd .. "Yd";
+		if arg == "" then
+			CFG[cmd] = not CFG[cmd];
+			Print(cmd .. " ring " .. OnOff(CFG[cmd]) .. ".");
+		elseif arg == "default" then
+			CFG[key] = DEFAULTS[key];
+			Print(string.format("%s ring back to %g yd.", cmd, CFG[key]));
+		elseif SetNumber(key, arg, 1, 200) then
+			Print(string.format("%s ring: %g yd.", cmd, CFG[key]));
+		else
+			Print("give a size in yards (1-200), or default.");
+		end
+	elseif cmd == "band" then
+		if arg == "" then
+			CFG.band = not CFG.band;
+			Print("spawn band " .. OnOff(CFG.band) .. ".");
+		elseif SetNumber("bandSoon", arg, 1, 240) then
+			Print(string.format("spawn band shows %g s before a guardian comes.", CFG.bandSoon));
+		else
+			Print("band [seconds 1-240].");
+		end
+	elseif cmd == "width" then
+		if SetNumber("width", arg, 1, 8) then
+			Print(string.format("ring lines %g wide.", CFG.width));
+		else
+			Print("width takes 1 to 8.");
+		end
+	elseif cmd == "leash" then
+		if arg == "" then
+			LeashReport();
+		elseif arg == "on" or arg == "off" then
+			CFG.leash = (arg == "on");
+			Print("leash ring " .. OnOff(CFG.leash) .. ".");
+		elseif arg == "auto" or arg == "clear" then
+			CFG.leashYd = 0;
+			LeashReport();
+		elseif arg == "forget" then
+			DB.leashSeen, DB.chaseMax, DB.chaseName = {}, nil, nil;
+			Print("forgot the leashes seen.");
+		elseif SetNumber("leashYd", arg, 1, 500) then
+			CFG.leash = true;
+			Print(string.format("leash ring: %g yd, round an awake guardian's lair.", CFG.leashYd));
+		else
+			Print("leash <yd>, auto (the one seen), on, off or forget.");
+		end
+	elseif cmd == "spots" then
+		if arg == "forget" then
+			DB.spots = {};
+			Print("forgot where lairs have come in every arena.");
+		else
+			local n, arenas = 0, 0;
+			for _, list in pairs(DB.spots or {}) do
+				n, arenas = n + #list, arenas + 1;
+			end
+			Print(string.format("%d lair spot(s) kept in %d arena(s). /lairs spots forget clears them.", n, arenas));
+		end
+	elseif cmd == "pointer" then
+		if arg == "" then
+			CFG.pointer = not CFG.pointer;
+			Print("pointer " .. OnOff(CFG.pointer) .. ".");
+		elseif arg == "gold" or arg == "steel" then
+			CFG.pointerStyle = arg;
+			if LW.OnSettingsChanged then
+				LW.OnSettingsChanged();
+			end
+			Print("pointer: the " .. arg .. " arrow.");
+		elseif arg == "bob" then
+			CFG.pointerBob = not CFG.pointerBob;
+			Print("pointer bob " .. OnOff(CFG.pointerBob) .. ".");
+		elseif arg == "name" then
+			CFG.pointerName = not CFG.pointerName;
+			Print("pointer name " .. OnOff(CFG.pointerName) .. ".");
+		elseif arg == "distance" or arg == "dist" then
+			CFG.pointerDist = not CFG.pointerDist;
+			Print("pointer distance " .. OnOff(CFG.pointerDist) .. ".");
+		else
+			Print("pointer [gold | steel | bob | name | distance].");
+		end
+	elseif TOGGLES[cmd] then
+		local key = TOGGLES[cmd];
+		CFG[key] = not CFG[key];
+		if LW.OnSettingsChanged then
+			LW.OnSettingsChanged();
+		elseif LW.ApplyPanel then
+			LW.ApplyPanel();
+		end
+		Print(cmd .. " " .. OnOff(CFG[key]) .. ".");
+	elseif cmd == "lock" or cmd == "unlock" then
+		CFG.locked = (cmd == "lock");
+		panel:EnableMouse(not CFG.locked);
+		Print("panel " .. (CFG.locked and "locked (clicks pass through it)" or "unlocked: drag it") .. ".");
+	elseif cmd == "alpha" then
+		if SetNumber("alpha", arg, 0.1, 1) then
+			Print(string.format("opacity %g.", CFG.alpha));
+		else
+			Print("alpha takes 0.1 to 1.");
+		end
+	elseif cmd == "cursor" then
+		if LW.cursor then
+			LW.cursor.Test(Print);
+		end
+	elseif cmd == "test" then
+		if S.test then
+			LW.EndTest();
+			Print("test over.");
+		else
+			LW.StartTest();
+		end
+	elseif cmd == "tele" then
+		if arg == "on" or arg == "off" then
+			CFG.tele = (arg == "on");
+			Print("telegraphs " .. OnOff(CFG.tele) .. ".");
+		elseif arg == "status" then
+			if LW.tele then
+				LW.tele.Status(Print);
+			end
+		elseif LW.OpenTelegraphs then
+			LW.OpenTelegraphs();
+		end
+	elseif cmd == "sound" or cmd == "sounds" then
+		if arg == "status" then
+			if LW.Sounds then
+				LW.Sounds.Status(Print);
+			end
+		elseif arg == "on" or arg == "off" then
+			if LW.Sounds then
+				LW.Sounds.DB().on = (arg == "on");
+				LW.Sounds.Refresh();
+				Print("your skill sounds " .. OnOff(arg == "on") .. ".");
+			end
+		elseif LW.options and LW.options.Show then
+			LW.options.Show("sounds");
+		end
+	elseif cmd == "perf" then
+		-- what the drawing has cost since the last /lairs perf
+		local t = D.timing;
+		if t.n > 0 then
+			Print(string.format("drawing over %d frames: %.3f ms a frame on average (%.3f at most), %.1f client calls and %.0f pieces a frame%s.",
+				t.n, t.sum / t.n, t.most, (t.calls or 0) / t.n, (t.pieces or 0) / t.n,
+				LW.tele and LW.tele.Listening() and "; reading the combat log" or ""));
+		else
+			Print("nothing drawn yet.");
+		end
+		t.sum, t.n, t.most, t.calls, t.pieces = 0, 0, 0, 0, 0;
+		Print("counting again from now: play a little, then type /lairs perf again.");
+	elseif cmd == "status" then
+		Status();
+	elseif cmd == "reset" then
+		for k, v in pairs(DEFAULTS) do
+			CFG[k] = v;
+		end
+		DB.panelPos = nil;
+		PlacePanel();
+		Print("settings back to the defaults.");
+	else
+		Print("unknown command: /lairs for the list.");
+	end
+end
+
+-- ─── loading ─────────────────────────────────────────────────────────────────────────────────
+
+local function Start()
+	if S.hook then
+		return;
+	end
+	-- each frame right after the camera moved, so the rings don't trail it
+	if type(AZS_RegisterWorldAnchorFrameHandler) == "function" and AZS_RegisterWorldAnchorFrameHandler(DrawFrame) then
+		S.hook = "the camera hook";
+	else
+		D.canvas:SetScript("OnUpdate", DrawFrame);
+		S.hook = "OnUpdate";
+	end
+	-- a new run's lairs are its own
+	if type(AZS) == "table" and type(AZS.On) == "function" then
+		pcall(AZS.On, "AZSZONE", function()
+			local run = type(AZS_ZONE) == "table" and AZS_ZONE.run or nil;
+			if run == nil or run ~= S.run then
+				S.run = run;
+				Reset();
+			end
+		end);
+	end
+end
+
+local events = CreateFrame("Frame");
+events:RegisterEvent("ADDON_LOADED");
+events:RegisterEvent("PLAYER_LEAVING_WORLD");
+events:SetScript("OnEvent", function(_, event, arg1)
+	if event == "ADDON_LOADED" and arg1 == "LairWatch" then
+		LairWatchDB = type(LairWatchDB) == "table" and LairWatchDB or {};
+		DB = LairWatchDB;
+		DB.cfg = type(DB.cfg) == "table" and DB.cfg or {};
+		local v = DB.v or 1;
+		if v < 2 then
+			DB.cfg.fill = nil;   -- 1.1: off by default
+		end
+		if v < 3 then
+			DB.cfg.wake, DB.cfg.reach, DB.cfg.leash = nil, nil, nil;   -- 1.5: off by default
+		end
+		if v < 4 then
+			-- 1.7: every telegraph and predictor off by default
+			for _, k in ipairs({ "wake", "reach", "leash", "arcs", "band", "best", "fill", "glow", "pop", "lairText" }) do
+				DB.cfg[k] = nil;
+			end
+		end
+		if v < 5 then
+			DB.cfg.pointerStyle, DB.cfg.pointerBob = nil, nil;   -- 1.9: the gold arrow, no bob
+		end
+		if v < 6 then
+			-- 1.10: the name and the distance, each its own setting, as the one text setting was
+			if DB.cfg.pointerText ~= nil then
+				DB.cfg.pointerName, DB.cfg.pointerDist = DB.cfg.pointerText, DB.cfg.pointerText;
+			end
+			DB.cfg.pointerText = nil;
+		end
+		if v < 7 then
+			DB.cfg.path, DB.cfg.arrow = nil, nil;   -- 1.12: the arrival line off by default
+		end
+		if v < 9 then
+			DB.cfg.cursorMode = nil;   -- 1.20: the game's own cursors by default (an addon's own file doesn't load as one)
+		end
+		DB.v = SETTINGS_V;
+		for k, v in pairs(DEFAULTS) do
+			if DB.cfg[k] == nil then
+				DB.cfg[k] = v;
+			end
+		end
+		CFG = DB.cfg;
+		-- the colours: the saved ones, the drawing's own tables
+		CFG.colors = type(CFG.colors) == "table" and CFG.colors or {};
+		for k, v in pairs(COLOR_DEFAULTS) do
+			local c = CFG.colors[k];
+			if type(c) ~= "table" or not (tonumber(c[1]) and tonumber(c[2]) and tonumber(c[3])) then
+				c = { v[1], v[2], v[3] };
+				CFG.colors[k] = c;
+			end
+			COLOR[k] = c;
+		end
+		DB.leashSeen = DB.leashSeen or {};
+		if LW.tele then
+			LW.tele.Load(DB);
+		end
+		PlacePanel();
+		Start();
+		if LW.OnSettingsLoaded then
+			LW.OnSettingsLoaded();
+		end
+	elseif event == "PLAYER_LEAVING_WORLD" then
+		if S.test then
+			LW.EndTest();
+		end
+		Reset();
+		S.run = nil;
+	end
+end);

@@ -1,0 +1,4 @@
+dist/
+# players' own sound files stay local (only the folder's README ships)
+LairWatch/Sounds/*
+!LairWatch/Sounds/README.txt
