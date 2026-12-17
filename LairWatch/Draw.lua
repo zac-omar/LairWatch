@@ -783,6 +783,25 @@ function D.Ring(H, cu, cv, R, r, g, b, lineA, w, haloA, fillA, dashed)
 	return D.Line(H, cu, cv, R, w, r, g, b, lineA, dashed);
 end
 
+-- A mark's ring (the best spot, the next guardian): a soft ring texture laid whole on the ground,
+-- so its edges stay smooth however flat the camera looks at it, with a wider, fainter one for its
+-- glow. Until 1.21 a mark was a telegraph ring (D.Ring): on a ring only a few yards across its
+-- glow band, four lines wide, was laid in straight pieces, and its outer edge looked jagged.
+-- False when the ring isn't one ellipse in front of the camera (then D.Ring draws it).
+function D.SoftRing(H, cu, cv, R, r, g, b, lineA, haloA)
+	if R <= 0.01 or not Whole(H, cu, cv, R) then
+		return false;
+	end
+	if haloA and haloA > 0.003 and not D.Ground(H, T.soft, cu, cv, R * 1.12, 0, r, g, b, haloA, "ADD", "BORDER") then
+		return false;
+	end
+	if not D.Ground(H, T.soft, cu, cv, R, 0, r, g, b, lineA, "ADD", "ARTWORK") then
+		return false;
+	end
+	D.Ground(H, T.soft, cu, cv, R, 0, r, g, b, lineA * 0.6, "ADD", "ARTWORK");
+	return true;
+end
+
 -- Only the stretches of the ground ring R round (cu, cv) where mask(angle) holds (the angle from
 -- +u, the ground's own), w units wide; dashed or not. Laid point by point, so it may be large.
 function D.Arc(H, cu, cv, R, w, r, g, b, a, dashed, mask)

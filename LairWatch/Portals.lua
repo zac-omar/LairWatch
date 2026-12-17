@@ -127,6 +127,22 @@ function PR.NewRun()
 	rift.got, rift.need, rift.open, rift.sealed, rift.mark = 0, 0, false, false, nil;
 end
 
+-- A portal's height on the ground: the ground under you (LW.GroundZ: kept through a jump) when it
+-- is first seen, and again when you stand within 3 yd of it on the ground. `rec.z` keeps it.
+local function Height(rec, x, y)
+	local h = LW.state and LW.state.hero;
+	local g = h and (h.gz or h.z);
+	if g and x then
+		local dx, dy = (h.x or x) - x, (h.y or y) - y;
+		local grounded = not LW.Grounded or LW.Grounded();
+		if not rec.z or (grounded and dx * dx + dy * dy < 9) then
+			rec.z = g;
+		end
+	end
+	return rec.z or 0;
+end
+PR.Height = Height;
+
 -- The goblin portal: its world place (x, y, z), its seconds left (nil: not known) and whether a
 -- hero has stepped in (the treasury's countdown or the treasury itself).
 function PR.Vault()
@@ -136,22 +152,15 @@ function PR.Vault()
 		-- /lairs test: a made-up portal near you, its 25 seconds over and over
 		local h = LW.state.hero;
 		local left = PR.OPEN_SECONDS - ((GetTime() - (test.start or 0)) % PR.OPEN_SECONDS);
-		return { x = test.cx + 18, y = test.cy - 14, z = h and h.z or 0, left = left, test = true };
+		return { x = test.cx + 18, y = test.cy - 14, z = h and (h.gz or h.z) or 0, left = left, test = true };
 	end
 	if not vault then
 		return nil;
 	end
 	local x, y = PR.MapToWorld(vault.mx, vault.my);
-	-- its height: the ground's is not told, so it takes yours when it is first seen and again
-	-- whenever you stand near it, and stays put in between (it does not rise and fall with you)
-	local h = LW.state and LW.state.hero;
-	if h and h.z and x then
-		local dx, dy = (h.x or x) - x, (h.y or y) - y;
-		if not vault.z or dx * dx + dy * dy < 100 then
-			vault.z = h.z;
-		end
-	end
-	local z = vault.z or 0;
+	-- its height: the ground's is not told, so it takes the ground under you (not your height in a
+	-- jump) when it is first seen and again when you stand on it, and stays put in between
+	local z = Height(vault, x, y);
 	local left;
 	if vault.timed then
 		local now = RunNow();
@@ -184,8 +193,10 @@ function PR.RiftPortal()
 		return nil;
 	end
 	local x, y = PR.MapToWorld(mk.mx, mk.my);
-	local h = LW.state and LW.state.hero;
-	return { x = x, y = y, z = h and h.z or 0, open = rift.open };
+	if mk.wx ~= x or mk.wy ~= y then
+		mk.wx, mk.wy, mk.z = x, y, nil; -- moved: its height again
+	end
+	return { x = x, y = y, z = Height(mk, x, y), open = rift.open };
 end
 
 -- Rows for the timers box: { name, status, colour key } each, as its settings say.

@@ -306,11 +306,13 @@ function CH.Frame()
 				end
 				D.Done();
 			end
-			if cfg.chestRingText then
+			do
 				local text;
 				if e.left then
-					text = LW.Clock(e.left);
-				elseif e.kind == "cache" then
+					if cfg.chestRingText then
+						text = LW.Clock(e.left);
+					end
+				elseif e.kind == "cache" and cfg.chestCachePrice then
 					local cost, afford = Price();
 					if cost then
 						text = cost .. " g";

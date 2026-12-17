@@ -543,7 +543,10 @@ local function ReadHero(now)
 	if not (hero.x and hero.y) then
 		return false;
 	end
-	hero.z = hero.z or 0;
+	-- the ground under you (kept through a jump), so rings round you and spots laid where you stood
+	-- stay on the ground; hero.rz: your own height
+	hero.rz = hero.z or 0;
+	hero.z = (LW.GroundZ and LW.GroundZ(hero, hero.z)) or hero.z or 0;
 	-- the way you walk (for a client with no facing of its own)
 	if not face.mx then
 		face.mx, face.my = hero.x, hero.y;

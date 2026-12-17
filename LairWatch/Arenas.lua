@@ -1,5 +1,6 @@
 -- LairWatch: every arena's centre (world x, y), radius and zone map bounds (left, right, top, bottom),
--- from the game's zone data. Guardians' lairs lie on a ring max(radius - 8, 10) round the centre.
+-- from the game's zone data (0.8.19 extraction; tools/make_arenas.py in the repository writes this file).
+-- Guardians' lairs lie on a ring max(radius - 8, 10) round the centre (tick_lairs).
 LairWatch = LairWatch or {};
 LairWatch.ARENAS = {
 	{ zone = "ab", map = 529, x = 975.0000, y = 1030.0000, r = 100, b = { 1858.3300, 102.0800, 1508.3300, 337.5000 } },

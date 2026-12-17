@@ -110,6 +110,9 @@ local function Changed()
 	if LW.cursor then
 		LW.cursor.Refresh();
 	end
+	if LW.toggles then
+		LW.toggles.Refresh();
+	end
 	if LW.ApplyPanel then
 		LW.ApplyPanel();
 	end
@@ -152,6 +155,9 @@ local function Done()
 	end
 	if LW.cursor then
 		LW.cursor.Refresh();
+	end
+	if LW.toggles then
+		LW.toggles.Refresh();
 	end
 	if LW.ApplyPanel then
 		LW.ApplyPanel();
@@ -957,7 +963,7 @@ local function BuildNav()
 	Tab("all", ICONS.all, "All telegraphs");
 	Tab("guardians", ICONS.guardians, "Guardians");
 	Tab("sounds", ICONS.sounds, "Sounds");
-	Tab("icons", ICONS.icons, "Icons");
+	Tab("icons", ICONS.icons, "GhettoAuras");
 	ui.classHead = Label(ui.nav, "CLASSES", "GameFontNormalSmall");
 	for i = 1, getn(CLASSES) do
 		local class = CLASSES[i];
@@ -1686,6 +1692,26 @@ local function BuildGeneral()
 	CCheck(g, "Telegraphs", "tele", "Rings and cones for your own skills, sets and jewelry");
 	CCheck(g, "Minimap button", "minimap", "Left-click opens this window, right-click turns it all off");
 
+	-- the buttons that flip the game's own settings (Toggles.lua)
+	Section(g, "Minimap toggles");
+	local function MmOn() return Cfg().mmButtons; end
+	CCheck(g, "Toggle buttons", "mmButtons", "Buttons by the minimap that turn the game's spell effects and damage numbers off and on");
+	CCheck(g, "Spell effects", "mmFx", "Flips the game's Spell Effects setting (Video > Screen & Effects)", MmOn);
+	CChoice(g, "Turns them", "mmFxOff", { { "off", "Off", 50 }, { "low", "Down to Low", 100 } },
+		function() local c = Cfg(); return c.mmButtons and c.mmFx; end);
+	CCheck(g, "Damage numbers", "mmNums", "Flips the game's Show damage setting (Floating Combat Text)", MmOn);
+	CChoice(g, "Turns off", "mmNumsWhat", { { "damage", "Damage numbers", 120 }, { "all", "All combat text", 110 } },
+		function() local c = Cfg(); return c.mmButtons and c.mmNums; end);
+	CChoice(g, "Side", "mmSide", { { "left", "Left", 50 }, { "right", "Right", 50 }, { "below", "Below", 55 } }, MmOn);
+	CStep(g, "Size", "mmSize", 2, 14, 48, Px, MmOn);
+	CStep(g, "Spacing", "mmGap", 1, 0, 20, Px, MmOn);
+	CStep(g, "Move right", "mmX", 1, -400, 400, Px, MmOn);
+	CStep(g, "Move up", "mmY", 1, -400, 400, Px, MmOn);
+	CStep(g, "Opacity", "mmAlpha", 0.05, 0.1, 1, Pct, MmOn);
+	CCheck(g, "Labels", "mmLabels", "FX and 123 written on them", MmOn);
+	CCheck(g, "Tooltips", "mmTips", "What each one does, and whether it's on", MmOn);
+	CCheck(g, "Lock", "mmLock", "No moving them with Shift-drag", MmOn);
+
 	Section(g, "Drawing");
 	CStep(g, "Opacity", "alpha", 0.05, 0.1, 1, Pct);
 	CStep(g, "Line width", "width", 0.5, 1, 8, Px);
@@ -1945,6 +1971,7 @@ local function BuildGuardians()
 	CStep(g, "Bar height", "boxBarHeight", 1, 2, 12, Px, Box);
 	CStep(g, "Background", "panelAlpha", 0.05, 0, 1, Pct, Box);
 	CCheck(g, "Border", "boxBorder", "Its gold edge", Box);
+	CStep(g, "Padding", "boxPad", 1, 0, 20, Px, Box);
 	CColor(g, "Asleep", "asleep");
 	CColor(g, "Awake", "awake");
 	CColor(g, "Empty lair", "empty");
@@ -2027,7 +2054,7 @@ local function BuildGuardians()
 			.. " they have no timer; after a victory the victory chests' claim time shows. There's no timer for the next chest:"
 			.. " caches come sooner in a group and stop at three, and a cursed chest waits while a boss is up, so no timer could be exact.";
 	end, 58, true);
-	CCheck(g, "Cache rings", "chestCacheRing", "A ring round each cache, its price over it");
+	CCheck(g, "Cache rings", "chestCacheRing", "A ring round each cache");
 	CCheck(g, "Cache arrow", "chestCacheArrow", "A movable 3D arrow to the nearest cache, with its price");
 	CCheck(g, "Boss chest rings", "chestBossRing", "A ring round each boss chest");
 	CCheck(g, "Boss chest arrow", "chestBossArrow", "A movable 3D arrow to the nearest boss chest");
@@ -2040,7 +2067,8 @@ local function BuildGuardians()
 	local function CFrame() local c = Cfg(); return CArrow() or c.chestCursedTimer or c.chestBossTimer; end
 	CStep(g, "Ring size", "chestRingYd", 0.5, 1, 10, Yd, CRing);
 	CStep(g, "Fill", "chestRingFill", 0.05, 0, 1, function(v) return v <= 0 and "none" or Pct(v); end, CRing);
-	CCheck(g, "Time over it", "chestRingText", "The cursed chest's seconds left (a cache's price) over each", CRing);
+	CCheck(g, "Cursed chest's time over it", "chestRingText", "Its seconds left over its ring", function() return Cfg().chestCursedRing; end);
+	CCheck(g, "Cache price over it", "chestCachePrice", "Each cache's price over its ring (the timers box shows it too)", function() return Cfg().chestCacheRing; end);
 	CCheck(g, "Heading", "chestLabel", "The chest's name over its timer or arrow", CFrame);
 	CCheck(g, "Distance", "chestDist", "How far it is, under that", CFrame);
 	CChoice(g, "Arrow look", "chestStyle", { { "gold", "Gold", 60 }, { "steel", "Steel", 60 } }, CArrow);
@@ -2063,7 +2091,9 @@ local function BuildGuardians()
 	CCheck(g, "Where it comes", "band", "A mark where it will (or may) come");
 	CStep(g, "Shown from", "bandSoon", 5, 5, 180, function(v) return string.format("%d sec before", v); end);
 	CCheck(g, "Best spot", "best", "Where to stand for it to come nearest");
-	CCheck(g, "Labels", "text", "Each mark's countdown, odds and reach");
+	CCheck(g, "Labels", "text", "Each mark's name and countdown");
+	CCheck(g, "Explain them", "markExplain", "Under the label: how far it comes and why", function() return Cfg().text; end);
+	CChoice(g, "Ring look", "markLook", { { "soft", "Soft", 70 }, { "sharp", "Sharp", 70 } });
 	CCheck(g, "Edge arrows", "predArrow", "An arrow to a mark off the screen");
 	CCheck(g, "Lair ring arcs", "arcs", "The lair ring, lit where it may come");
 	CColor(g, "Best spot", "wait");
@@ -2804,7 +2834,7 @@ local HEADINGS = {
 	all = { ICONS.all, "All telegraphs", "Change many at once; then set any one differently on its own page." },
 	guardians = { ICONS.guardians, "Guardians", "The spawn timers, the next guardian's timer, the pointer, its marks and the arrival line." },
 	sounds = { ICONS.sounds, "Sounds", "A sound of your own for any skill, every class's, played as it goes off." },
-	icons = { ICONS.icons, "Icons", "Icons on the screen for your skills' and racials' cooldowns and durations." },
+	icons = { ICONS.icons, "GhettoAuras", "Icons on the screen for your skills' and racials' cooldowns and durations." },
 };
 
 -- Shows page `p`: General, All telegraphs, Guardians, or a class's telegraphs with the one chosen
@@ -2999,6 +3029,9 @@ end
 -- LairWatch.lua calls this once the saved settings are in.
 function LW.OnSettingsLoaded()
 	MakeButton();
+	if LW.toggles then
+		LW.toggles.Refresh();
+	end
 	if LW.PlacePointer then
 		LW.PlacePointer();
 	end

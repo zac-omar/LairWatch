@@ -1,6 +1,6 @@
 -- LairWatch: the guardians' lairs on the ground, and when and where the empty ones take their next guardian.
 --
--- What the game does with guardian lairs:
+-- What the game does (read from the game's own code, AZ Reborn 0.8.19, 2026-12-13):
 --   * A sleeping guardian wakes when a hero comes within the mode's wake_range (24 yd: the [lairs]
 --     table of modes/standard.toml, which every mode with lairs uses) of its LAIR, measured on the
 --     ground (height left out), or as soon as it is hit (its health below full). Asleep, it never moves.
@@ -29,9 +29,9 @@ local sqrt, sin, cos, atan2, abs, min, max, floor, ceil = math.sqrt, math.sin, m
 	math.min, math.max, math.floor, math.ceil;
 local PI = math.pi;
 
-LW.VERSION = "1.20";
+LW.VERSION = "1.21";
 
--- How far a new guardian's spot must be from the hero and from every lair held (50 yd).
+-- How far a new guardian's spot must be from the hero and from every lair held (tick_lairs' 50.0).
 local SPACING = 50;
 
 -- Every setting, and its default. The settings window (Options.lua) shows each of them.
@@ -55,6 +55,8 @@ local DEFAULTS = {
 	best = false,      -- the best spot to stand
 	arcs = false,      -- on the lair ring: where it may come, with the odds
 	text = true,       -- the marks' labels
+	markExplain = false, -- under a mark's label, how far it comes and why (1.21: off, the label only)
+	markLook = "soft", -- the marks' rings: "soft" (one smooth ring) or "sharp" (pre-1.21: line and glow band)
 	predArrow = true,  -- arrows at the screen's edge to the marks off the screen
 	bandSoon = 30,     -- the marks show this many seconds before it comes
 	-- the arrival: the line on the ground to a new guardian (off by default since 1.12)
@@ -91,6 +93,7 @@ local DEFAULTS = {
 	boxHeadSize = 20,  -- the next guardian's countdown
 	boxBarHeight = 4,
 	boxBorder = true,
+	boxPad = 10,             -- the space between the box's edge and its text (0: text to the edge)
 	-- the next guardian's timer, where the pointer stands while the pointer isn't showing
 	nextTimer = true,
 	nextTimerWhen = "hidden", -- "hidden": whenever the pointer isn't showing; "off": only with the pointer turned off
@@ -140,7 +143,8 @@ local DEFAULTS = {
 	chestCursedArrow = false, -- to the cursed chest, over its timer
 	chestRingYd = 2.5,       -- the rings' radius
 	chestRingFill = 0.25,    -- their fill (the cursed one's drains; 0: no fill)
-	chestRingText = true,    -- the time (or the price) over each
+	chestRingText = true,    -- the cursed chest's time over its ring
+	chestCachePrice = false, -- a cache's price over its ring (the box shows it already)
 	chestLabel = true,       -- the chest's name over its timer
 	chestDist = true,        -- how far it is, under the timer
 	chestStyle = "gold",     -- the arrows: "gold" or "steel"
@@ -166,6 +170,21 @@ local DEFAULTS = {
 	width = 2.5,       -- the rings' line, in screen units, at any size
 	alpha = 1,
 	minimap = true,    -- the minimap button
+	-- the buttons by the minimap that flip the game's own settings (Toggles.lua)
+	mmButtons = true,  -- shown
+	mmFx = true,       -- the spell effects button
+	mmNums = true,     -- the damage numbers button
+	mmSide = "left",   -- by the minimap's "left" or "right" side, or "below" it (in a row)
+	mmSize = 24,       -- each button's size
+	mmGap = 4,         -- the space between them
+	mmX = 0,           -- moved from that spot (shift-drag sets these)
+	mmY = 0,
+	mmAlpha = 1,
+	mmLabels = false,  -- "FX" and "123" written on them
+	mmTips = true,     -- a tooltip on each
+	mmLock = false,    -- no shift-drag
+	mmFxOff = "off",   -- spell effects: what a click turns them down to: "off" or "low"
+	mmNumsWhat = "damage", -- numbers: "damage" (over enemies, yours and the pet's) or "all" (heals and your own floating text too)
 	-- your own skills, set bonuses and jewelry (Telegraphs.lua; each one's own settings in its window)
 	tele = true,
 };
@@ -270,6 +289,51 @@ local function RunClock()
 end
 
 -- The hero's feet: the client's own place, else the API's.
+-- The ground's height under you: your height while you stand or walk, kept while you're in the air
+-- (a jump, a fall), so what's drawn on the ground doesn't rise and fall as you jump; lower at once
+-- when you drop below it (off a ledge). The game tells an addon no ground height, so this is the
+-- nearest to it: `state` keeps the last one (its `gz`).
+local function Grounded()
+	if type(IsFalling) == "function" then
+		return not IsFalling();
+	end
+	return true;
+end
+-- The ground under you, kept through a jump: state.gz follows your height (z) while you stand or
+-- walk (up and down hills too), and stays put while you're in the air, unless you drop below it (off
+-- a ledge). In the air: the game's IsFalling, or, should this client not report a jump there, a
+-- hop seen from the height alone: rising fast with little ground covered (6 yd/s and more, faster
+-- than a slope could lift you at that pace), for at most 1.2 s or until you're back down.
+-- state.x, state.y: where you are (set before the call).
+function LW.GroundZ(state, z)
+	if not z then
+		return state.gz;
+	end
+	local now = GetTime();
+	local air = not Grounded();
+	if state.hop and (air or now - state.hop > 1.2 or z <= (state.gz or z) + 0.1) then
+		state.hop = nil;
+	end
+	if not air and not state.hop and state.lz and state.gz and state.lt and now > state.lt and now - state.lt < 0.5 then
+		local dt = now - state.lt;
+		local vz = (z - state.lz) / dt;
+		local hs = 0;
+		if state.x and state.lx then
+			local dx, dy = state.x - state.lx, state.y - state.ly;
+			hs = math.sqrt(dx * dx + dy * dy) / dt;
+		end
+		if vz > 6 and vz > 1.3 * hs and z > state.gz + 0.05 then
+			state.hop = now;
+		end
+	end
+	if not state.gz or (not air and not state.hop) or z < state.gz then
+		state.gz = z;
+	end
+	state.lz, state.lt, state.lx, state.ly = z, now, state.x, state.y;
+	return state.gz;
+end
+LW.Grounded = Grounded;
+
 local function ReadHero()
 	local h = S.hero;
 	h.x, h.y, h.z = nil, nil, nil;
@@ -283,6 +347,7 @@ local function ReadHero()
 			h.x, h.y, h.z = tonumber(p.x), tonumber(p.y), tonumber(p.z);
 		end
 	end
+	LW.GroundZ(h, h.z);
 	return h.x ~= nil and h.y ~= nil;
 end
 
@@ -308,7 +373,7 @@ LW.Active, LW.ReadHero = Active, ReadHero;
 
 -- The arena in the game's zone data (Arenas.lua) whose centre the zone line's acx, acy name: each
 -- zone's map bounds carry acx, acy to world yards (acx = (left - y) / (left - right), acy =
--- (top - x) / (top - bottom), as the game makes them), and the arena whose
+-- (top - x) / (top - bottom), as the zone line's writer makes them), and the arena whose
 -- own centre lies there (within 25 yd; the line rounds to 4 decimals) is the one. Cached per line.
 local arenaMemo = { acx = nil, acy = nil, hit = nil };
 local function DataArena(acx, acy)
@@ -821,7 +886,7 @@ end
 -- ─── the next guardian: where it will come, before it comes; the way to it once it has ───────
 --
 -- The spot is rolled on the tick the lair fills, from the sim's
--- one shared random stream (game+0x2068, drawn on by 36 systems), as up to 48 uniform tries on the
+-- one shared random stream (drawn on by 36 systems), as up to 48 uniform tries on the
 -- ring (two passes of 24). A try 50 yd or more from you and from every lair held is taken at once; if
 -- none is, the try farthest from you and the lairs (the nearer of them) is taken. So:
 --   * where none is (small arenas: most raids, Gurubashi, Karazhan...; or wherever you stand so), it
@@ -1185,6 +1250,12 @@ end
 -- rune stands still. Until 1.13 every piece was set again every frame for the beat and the turning
 -- rune, a couple of hundred calls a frame.
 local MARK_KEYS = {};
+-- A mark's label without its explanation (markExplain off): only its first line.
+local function FirstLine(text)
+	local i = string.find(text, "\n", 1, true);
+	return i and string.sub(text, 1, i - 1) or text;
+end
+LW.FirstLine = FirstLine;
 local function Mark(now, hx, hy, hz, px, py, z, label, size, arrow, beat, alpha, faint)
 	local c = COLOR.new;
 	local a = alpha * (faint and 0.7 or 1);
@@ -1198,9 +1269,11 @@ local function Mark(now, hx, hy, hz, px, py, z, label, size, arrow, beat, alpha,
 		end
 		local wakeR = CFG.wake and CFG.wakeYd or 0;
 		local wc = COLOR.asleep;
-		if D.KeepAround(key, SP.W, pu, pv, max(size, wakeR), a * (0.8 + 0.2 * beat), 1.5, size * 1000 + wakeR,
+		if D.KeepAround(key, SP.W, pu, pv, max(size, wakeR), a * (0.8 + 0.2 * beat), 1.5, size * 1000 + wakeR + (CFG.markLook == "sharp" and 0.5 or 0),
 			CFG.width * 100, c[1] * 1e6 + c[2] * 1e3 + c[3], wc[1] * 1e6 + wc[2] * 1e3 + wc[3]) == false then
-			D.Ring(SP.W, pu, pv, size, c[1], c[2], c[3], 1, CFG.width * 1.6, 0.18, 0);
+			if CFG.markLook == "sharp" or not D.SoftRing(SP.W, pu, pv, size, c[1], c[2], c[3], 1, 0.35) then
+				D.Ring(SP.W, pu, pv, size, c[1], c[2], c[3], 1, CFG.width * 1.6, CFG.markLook == "sharp" and 0.18 or 0, 0);
+			end
 			D.Rune(SP.W, pu, pv, size * 0.65, 0, c[1], c[2], c[3], 0.9);
 			if CFG.wake then
 				D.Ring(SP.W, pu, pv, CFG.wakeYd, wc[1], wc[2], wc[3], 0.4, CFG.width, 0, 0, true);
@@ -1209,6 +1282,9 @@ local function Mark(now, hx, hy, hz, px, py, z, label, size, arrow, beat, alpha,
 		end
 	end
 	if CFG.text and label then
+		if not CFG.markExplain then
+			label = FirstLine(label);
+		end
 		local sx, sy = D.Screen(px, py, z + 4);
 		if sx then
 			D.Label(sx, sy, label, c[1], c[2], c[3], a, 12);
@@ -1268,9 +1344,12 @@ local function DrawBest(w, now, hx, hy, hz, z, beat, alpha)
 	local ok, wu, wv = FrameAt(SP.B, w.x, w.y, z);
 	if ok then
 		-- laid once and kept (as Mark); the beat fades it, the rune stands still
-		if D.KeepAround("lairwatch-best", SP.B, wu, wv, 3, alpha * (here and 1 or 0.75 + 0.25 * beat), 1.5, here and 1 or 0,
+		if D.KeepAround("lairwatch-best", SP.B, wu, wv, 3, alpha * (here and 1 or 0.75 + 0.25 * beat), 1.5, (here and 1 or 0) + (CFG.markLook == "sharp" and 2 or 0),
 			CFG.width * 100, gc[1] * 1e6 + gc[2] * 1e3 + gc[3]) == false then
-			D.Ring(SP.B, wu, wv, 3, gc[1], gc[2], gc[3], here and 0.95 or 0.9, CFG.width * (here and 1.6 or 1.3), here and 0.35 or 0.2, 0);
+			local la = here and 0.95 or 0.9;
+			if CFG.markLook == "sharp" or not D.SoftRing(SP.B, wu, wv, 3, gc[1], gc[2], gc[3], la, here and 0.5 or 0.3) then
+				D.Ring(SP.B, wu, wv, 3, gc[1], gc[2], gc[3], la, CFG.width * (here and 1.6 or 1.3), CFG.markLook == "sharp" and (here and 0.35 or 0.2) or 0, 0);
+			end
 			D.Rune(SP.B, wu, wv, 2, 0, gc[1], gc[2], gc[3], 0.8);
 			D.Done();
 		end
@@ -1289,8 +1368,13 @@ local function DrawBest(w, now, hx, hy, hz, z, beat, alpha)
 				bl.mine = floor(SpawnDistance(hx, hy) + 0.5);
 			end
 			local d = floor(w.d + 0.5);
-			if bl.d ~= d or bl.mineT ~= bl.mine or bl.here ~= here or bl.pinned ~= w.pinned then
-				bl.d, bl.mineT, bl.here, bl.pinned = d, bl.mine, here, w.pinned;
+			if not CFG.markExplain then
+				if bl.here ~= here or bl.short ~= true then
+					bl.d, bl.short, bl.here = nil, true, here;
+					bl.text = here and "you're on the best spot" or "best spot";
+				end
+			elseif bl.d ~= d or bl.mineT ~= bl.mine or bl.here ~= here or bl.pinned ~= w.pinned or bl.short then
+				bl.d, bl.mineT, bl.here, bl.pinned, bl.short = d, bl.mine, here, w.pinned, nil;
 				bl.text = string.format("%s\nit comes ~%d yd from here%s\n(from where you are: ~%d)",
 					here and "you're on the best spot" or "best spot", d,
 					w.pinned and ", where it's farthest from you" or " on average", bl.mine);
@@ -1444,7 +1528,8 @@ local function DrawFrame()
 	if Active() and ReadHero() then
 		RefreshGuids();
 		local now = GetTime();
-		local hx, hy, hz, alpha = S.hero.x, S.hero.y, S.hero.z, CFG.alpha;
+		-- the ground under you, not your height in a jump
+		local hx, hy, hz, alpha = S.hero.x, S.hero.y, S.hero.gz or S.hero.z, CFG.alpha;
 		for _, index in ipairs(LW.RINGS_SHELVED and EMPTY or S.order) do
 			local rec = S.lairs[index];
 			if rec then
@@ -1542,7 +1627,8 @@ local function ApplyPanel()
 		panel:SetBackdrop({
 			bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
 			edgeFile = border and "Interface\\Tooltips\\UI-Tooltip-Border" or nil, edgeSize = 12, tile = true, tileSize = 16,
-			insets = { left = 3, right = 3, top = 3, bottom = 3 },
+			-- no border: the background right to the box's edge, so it sits flush in a corner
+			insets = border and { left = 3, right = 3, top = 3, bottom = 3 } or { left = 0, right = 0, top = 0, bottom = 0 },
 		});
 		boxLook = border;
 	end
@@ -1554,6 +1640,9 @@ local function ApplyPanel()
 	panel.headLeft:SetFont(BOX_FONT, (CFG.boxFontSize or 11) + 1, "OUTLINE");
 	panel.headRight:SetFont(BOX_FONT, CFG.boxHeadSize or 20, "OUTLINE");
 	panel.font = nil;   -- the rows take their type again on the next update
+	local pad = max(0, min(20, CFG.boxPad or 10));
+	panel.title:ClearAllPoints();
+	panel.title:SetPoint("TOPLEFT", panel, "TOPLEFT", max(0, pad - 1), -max(1, pad - 3));
 end
 LW.ApplyPanel = ApplyPanel;
 
@@ -1637,16 +1726,17 @@ local function SetBar(row, y, frac, c, w)
 		return 0;
 	end
 	local h = CFG.boxBarHeight or 4;
-	local inner = w - 20;
+	local pad = max(0, min(20, CFG.boxPad or 10));
+	local inner = w - 2 * pad;
 	row.barBg:ClearAllPoints();
-	row.barBg:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, y);
+	row.barBg:SetPoint("TOPLEFT", panel, "TOPLEFT", pad, y);
 	row.barBg:SetWidth(inner);
 	row.barBg:SetHeight(h);
 	row.barBg:SetVertexColor(0, 0, 0, 0.5);
 	row.barBg:Show();
 	local f = max(0, min(1, frac));
 	row.bar:ClearAllPoints();
-	row.bar:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, y);
+	row.bar:SetPoint("TOPLEFT", panel, "TOPLEFT", pad, y);
 	row.bar:SetWidth(max(1, inner * f));
 	row.bar:SetHeight(h);
 	row.bar:SetVertexColor(c[1], c[2], c[3], 0.9);
@@ -1675,7 +1765,8 @@ local function UpdatePanel()
 	if w <= 0 then
 		w = CFG.boxWidth or 250;
 	end
-	local y = -7;
+	local pad = max(0, min(20, CFG.boxPad or 10));
+	local y = -max(1, pad - 3);
 	-- the title
 	if CFG.boxTitle ~= false then
 		panel.title:Show();
@@ -1692,11 +1783,11 @@ local function UpdatePanel()
 		local soon = headLeft <= (CFG.nextTimerSoon or 10);
 		local c = soon and COLOR.timerSoon or COLOR.timer;
 		panel.headLeft:ClearAllPoints();
-		panel.headLeft:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, y - 4);
+		panel.headLeft:SetPoint("TOPLEFT", panel, "TOPLEFT", pad, y - 4);
 		panel.headLeft:SetText("Next guardian");
 		panel.headLeft:SetTextColor(c[1], c[2], c[3], 1);
 		panel.headRight:ClearAllPoints();
-		panel.headRight:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, y);
+		panel.headRight:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -pad, y);
 		panel.headRight:SetText(Clock(headLeft));
 		panel.headRight:SetTextColor(c[1], c[2], c[3], 1);
 		panel.headLeft:Show();
@@ -1717,9 +1808,9 @@ local function UpdatePanel()
 			row.right:SetFont(BOX_FONT, ts, "OUTLINE");
 		end
 		row.left:ClearAllPoints();
-		row.left:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, y - max(0, ts - fs) / 2);
+		row.left:SetPoint("TOPLEFT", panel, "TOPLEFT", pad, y - max(0, ts - fs) / 2);
 		row.right:ClearAllPoints();
-		row.right:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, y);
+		row.right:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -pad, y);
 		row.left:SetText(Hex(c[1], c[2], c[3]) .. name .. "|r");
 		row.right:SetText(status);
 		row.left:Show();
@@ -1785,7 +1876,7 @@ local function UpdatePanel()
 	for i = n + 1, #panel.rows do
 		HideRow(panel.rows[i]);
 	end
-	panel:SetHeight(-y + 6);
+	panel:SetHeight(-y + max(1, pad - 4));
 end
 LW.UpdatePanel = UpdatePanel;
 
@@ -1876,7 +1967,7 @@ local function LeashReport()
 	if L then
 		Print(string.format("leash ring: %g yd (%s).", L, how == "set" and "set by you" or how == "seen" and "seen in play" or how));
 	else
-		Print("leash ring: no size. There's no leash: nothing sends an awake guardian home. Set one with /lairs leash <yd>.");
+		Print("leash ring: no size. The game's code (0.8.19) has no leash that I could find: nothing sends an awake guardian home. Set one with /lairs leash <yd>.");
 	end
 	local seen = DB.leashSeen or {};
 	if #seen > 0 then

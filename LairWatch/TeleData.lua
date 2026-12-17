@@ -1,4 +1,5 @@
--- LairWatch: the telegraphs' data (generated from the game's data; do not edit it by hand).
+-- LairWatch: the telegraphs' data, made by tools/make_teledata.py from the game's data 0.8.17.
+-- Do not edit by hand: run the tool again on a new game version.
 
 LairWatch = LairWatch or {};
 LairWatch.TELE_DATA = {
