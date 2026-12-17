@@ -2,3 +2,7 @@ dist/
 # players' own sound files stay local (only the folder's README ships)
 LairWatch/Sounds/*
 !LairWatch/Sounds/README.txt
+# never commit a signing private key (it lives outside the repo)
+*-private.xml
+*private*.pem
+*.snk

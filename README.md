@@ -22,7 +22,9 @@ It requires the game's own `AzerothSurvivorsAPI` addon, which ships with the gam
 
 ## Keep it updated automatically (optional)
 
-If you'd rather not re-download by hand, grab **`LairWatch-Play.exe`** from the latest [release](../../releases) (or from [`updater/`](updater/)) and drop it in your game folder — the one with `AzerothSurvivorsGame.exe`. Double-click it to play: it installs the newest Lair Watch if there is one, then starts the game. It talks only to this repo, writes only the addon folder (your own sound files are left alone), refuses any download that isn't just the addon or that contains anything runnable, and loads nothing into the game — so it has nothing to do with the game's anti-cheat. See [`updater/README.md`](updater/README.md).
+If you'd rather not re-download by hand, grab **`LairWatch-Play.exe`** from the latest [release](../../releases) (or from [`updater/`](updater/)) and drop it in your game folder — the one with `AzerothSurvivorsGame.exe`. Double-click it to play: it installs the newest Lair Watch if there is one, then starts the game. It talks only to this repo, writes only the addon folder (your own sound files are left alone), refuses any addon download that isn't just the addon or that contains anything runnable, and loads nothing into the game — so it has nothing to do with the game's anti-cheat.
+
+It also keeps **itself** current, so future improvements reach you without another manual download — but the only code it will ever run that it didn't ship with is a newer updater, and only when it is **signed with the author's private key** (held off GitHub) and its hash matches that signed record. Anything unsigned, altered or mismatched is ignored and the built-in version runs instead, so a compromised host can't make it run code. See [`updater/README.md`](updater/README.md).
 
 ## Guardian features: what's on by default
 

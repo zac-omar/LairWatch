@@ -6,6 +6,10 @@ using System.IO;
 using System.Reflection;
 
 static class LairWatchPlay {
+    // Bootstrapper version. Bump ONLY when this launcher itself changes (rare);
+    // the signed updater-manifest.json's exeVersion must match the shipped exe.
+    const int ExeVersion = 1;
+
     static int Main() {
         var asm = Assembly.GetExecutingAssembly();
         string ps;
@@ -17,6 +21,7 @@ static class LairWatchPlay {
             var psi = new ProcessStartInfo("powershell.exe",
                 "-NoProfile -ExecutionPolicy Bypass -File \"" + tmp + "\"") { UseShellExecute = false };
             psi.EnvironmentVariables["LW_SELF"] = asm.Location;
+            psi.EnvironmentVariables["LW_EXEVER"] = ExeVersion.ToString();
             var p = Process.Start(psi);
             p.WaitForExit();
             return p.ExitCode;
