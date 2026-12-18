@@ -29,7 +29,7 @@ local sqrt, sin, cos, atan2, abs, min, max, floor, ceil = math.sqrt, math.sin, m
 	math.min, math.max, math.floor, math.ceil;
 local PI = math.pi;
 
-LW.VERSION = "1.21";
+LW.VERSION = "1.23";
 
 -- How far a new guardian's spot must be from the hero and from every lair held (tick_lairs' 50.0).
 local SPACING = 50;
@@ -83,6 +83,7 @@ local DEFAULTS = {
 	boxWakeWarn = false, -- "wakes in N yd" on a sleeping guardian's row as you near it
 	boxPortal = true,  -- the goblin portal's time left, and the treasury's
 	boxRift = true,    -- the rift's crystals
+	boxRiftHide = true, -- the rift's row goes once its boss is dead
 	boxCursed = true,  -- the cursed chest's time left (Chests.lua)
 	boxBoss = true,    -- the boss chests, and after a victory the victory chests' claim time
 	boxCache = true,   -- the caches standing, their price and the nearest's distance
@@ -174,7 +175,10 @@ local DEFAULTS = {
 	mmButtons = true,  -- shown
 	mmFx = true,       -- the spell effects button
 	mmNums = true,     -- the damage numbers button
-	mmSide = "left",   -- by the minimap's "left" or "right" side, or "below" it (in a row)
+	mmStyle = "ring",  -- "ring": round buttons on the minimap's edge, like the compass; "side": squares beside it
+	mmFxAngle = 229,   -- on the ring: where each sits, in degrees (as the compass's minimapAngle)
+	mmNumsAngle = 253,
+	mmSide = "left",   -- beside it: by the minimap's "left" or "right" side, or "below" it (in a row)
 	mmSize = 24,       -- each button's size
 	mmGap = 4,         -- the space between them
 	mmX = 0,           -- moved from that spot (shift-drag sets these)

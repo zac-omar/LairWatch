@@ -50,7 +50,8 @@ local CLASS_ICONS = {
 	MONK = "Interface\\Icons\\Spell_Nature_HealingWaveGreater", DEMONHUNTER = "Interface\\Icons\\Spell_Shadow_Metamorphosis",
 };
 O.CLASSES, O.CLASS_NAMES = CLASSES, CLASS_NAMES;
-local KINDS = { "Spells", "Talents", "Set bonuses", "Jewelry" };
+local KINDS = { "Range", "Spells", "Talents", "Set bonuses", "Jewelry" };
+O.KINDS = KINDS;
 local ICONS = {
 	general = "Interface\\Icons\\INV_Misc_Gear_01",
 	all = "Interface\\Icons\\Spell_Holy_HolyNova",
@@ -836,7 +837,7 @@ local function PageDefs(p)
 		return out;
 	end
 	for i = 1, getn(t.defs) do
-		if t.defs[i].class == p then
+		if t.defs[i].class == p or (t.defs[i].anyClass and CLASS_NAMES[p]) then
 			table.insert(out, t.defs[i]);
 		end
 	end
@@ -861,6 +862,12 @@ end
 -- green or amber by it.
 local function Readiness(def)
 	local myClass = HeroClass();
+	if def.range then
+		if def.anyClass or def.class == myClass then
+			return true;
+		end
+		return false, string.format("You're playing %s.", myClass and CLASS_NAMES[myClass] or "another class");
+	end
 	if def.class ~= myClass then
 		return false, string.format("You're playing %s.", myClass and CLASS_NAMES[myClass] or "another class");
 	end
@@ -880,7 +887,8 @@ local function Readiness(def)
 	return false, "Your hero doesn't have it now.";
 end
 
-local function Round(d) return d.shape == "circle" or d.shape == "cone"; end
+-- (a range ring is round too, but it has no cast, cooldown or "when": it shows while it's on)
+local function Round(d) return (d.shape == "circle" or d.shape == "cone") and not d.range; end
 local function Many(d) return d.shape == "ground" or d.shape == "burst"; end
 
 -- ─── the tabs down the left side ─────────────────────────────────────────────────────────────
@@ -1225,6 +1233,13 @@ local function StatusLines()
 	local d = selected;
 	local t = TL();
 	local myClass = HeroClass();
+	if d.range then
+		local R = t.SizeOf(d, t.Settings(d));
+		return string.format(d.melee and R == d.size and "Radius: %g yd (the game's melee reach; yours to change)"
+			or "Radius: %g yd (yours to set, no limit)", R),
+			d.anyClass and "Round you whatever class you play" or (d.class == myClass and "Round you while you play this class"
+			or string.format("Shown when you play %s.", CLASS_NAMES[d.class] or d.class)), false;
+	end
 	if d.class ~= myClass then
 		return string.format("Shown when you play %s. You're playing %s.", CLASS_NAMES[d.class] or d.class,
 			myClass and CLASS_NAMES[myClass] or "another class"), "", true;
@@ -1232,7 +1247,7 @@ local function StatusLines()
 	local st = t.Settings(d);
 	local R = t.SizeOf(d, st);
 	local from = (tonumber(st.length) or 0) > 0 and "your own size"
-		or ((d.grown or 1) > 1.001 and string.format("its own, x%.2f from your talents, sets and jewelry", d.grown) or "its own");
+		or ((d.grown or 1) > 1.001 and string.format("its own, x%.2f from its rank cards, talents, sets and jewelry", d.grown) or "its own");
 	local size;
 	if d.shape == "cone" then
 		size = string.format("Size: %.1f yd long, %d degrees wide (%s)", R, st.angle or 90, from);
@@ -1271,7 +1286,8 @@ local function Reach(scope)
 	local myClass = HeroClass();
 	for i = 1, getn(t.defs) do
 		local d = t.defs[i];
-		if scope == "all" or (scope == "mine" and d.class == myClass) or d.class == scope then
+		-- range rings aren't telegraphs of the game's: changes to many at once leave them alone
+		if not d.range and (scope == "all" or (scope == "mine" and d.class == myClass) or d.class == scope) then
 			table.insert(out, d);
 		end
 	end
@@ -1388,8 +1404,11 @@ local function SettingRows(panel)
 		"The flash and shockwave of a cast", "pulseOn");
 
 	Section(panel, "Size");
-	Stepper(panel, "Size override", nil, Get("length"), Put("length"), 0.5, 0, 100,
+	Stepper(panel, "Size override", function(d) return not d.range; end, Get("length"), Put("length"), 0.5, 0, 100,
 		function(v) return v <= 0 and "off (automatic)" or Yd(v); end, "length");
+	-- a range ring's radius: no upper limit (type any number)
+	Stepper(panel, "Radius", function(d) return d.range; end, Get("length"), Put("length"), 1, 0.5, 1e9,
+		function(v) return string.format(v >= 100000 and "%.0f yd" or "%g yd", v); end, "radius");
 	Stepper(panel, "Cone width", function(d) return d.shape == "cone"; end, Get("angle"), Put("angle"), 5, 20, 180,
 		function(v) return string.format("%d degrees", v); end, "angle");
 
@@ -1695,22 +1714,28 @@ local function BuildGeneral()
 	-- the buttons that flip the game's own settings (Toggles.lua)
 	Section(g, "Minimap toggles");
 	local function MmOn() return Cfg().mmButtons; end
-	CCheck(g, "Toggle buttons", "mmButtons", "Buttons by the minimap that turn the game's spell effects and damage numbers off and on");
+	CCheck(g, "Toggle buttons", "mmButtons", "Buttons on the minimap's edge that turn the game's spell effects and damage numbers off and on");
 	CCheck(g, "Spell effects", "mmFx", "Flips the game's Spell Effects setting (Video > Screen & Effects)", MmOn);
 	CChoice(g, "Turns them", "mmFxOff", { { "off", "Off", 50 }, { "low", "Down to Low", 100 } },
 		function() local c = Cfg(); return c.mmButtons and c.mmFx; end);
 	CCheck(g, "Damage numbers", "mmNums", "Flips the game's Show damage setting (Floating Combat Text)", MmOn);
 	CChoice(g, "Turns off", "mmNumsWhat", { { "damage", "Damage numbers", 120 }, { "all", "All combat text", 110 } },
 		function() local c = Cfg(); return c.mmButtons and c.mmNums; end);
-	CChoice(g, "Side", "mmSide", { { "left", "Left", 50 }, { "right", "Right", 50 }, { "below", "Below", 55 } }, MmOn);
-	CStep(g, "Size", "mmSize", 2, 14, 48, Px, MmOn);
-	CStep(g, "Spacing", "mmGap", 1, 0, 20, Px, MmOn);
-	CStep(g, "Move right", "mmX", 1, -400, 400, Px, MmOn);
-	CStep(g, "Move up", "mmY", 1, -400, 400, Px, MmOn);
+	CChoice(g, "Where", "mmStyle", { { "ring", "On the edge", 90 }, { "side", "Beside it", 80 } }, MmOn);
+	local function MmRing() local c = Cfg(); return c.mmButtons and c.mmStyle ~= "side"; end
+	local function MmSide() local c = Cfg(); return c.mmButtons and c.mmStyle == "side"; end
+	local function Deg(v) return string.format("%d degrees", v); end
+	CStep(g, "Effects button at", "mmFxAngle", 5, 0, 355, Deg, function() return MmRing() and Cfg().mmFx; end);
+	CStep(g, "Numbers button at", "mmNumsAngle", 5, 0, 355, Deg, function() return MmRing() and Cfg().mmNums; end);
+	CChoice(g, "Side", "mmSide", { { "left", "Left", 50 }, { "right", "Right", 50 }, { "below", "Below", 55 } }, MmSide);
+	CStep(g, "Size", "mmSize", 2, 14, 48, Px, MmSide);
+	CStep(g, "Spacing", "mmGap", 1, 0, 20, Px, MmSide);
+	CStep(g, "Move right", "mmX", 1, -400, 400, Px, MmSide);
+	CStep(g, "Move up", "mmY", 1, -400, 400, Px, MmSide);
 	CStep(g, "Opacity", "mmAlpha", 0.05, 0.1, 1, Pct, MmOn);
 	CCheck(g, "Labels", "mmLabels", "FX and 123 written on them", MmOn);
 	CCheck(g, "Tooltips", "mmTips", "What each one does, and whether it's on", MmOn);
-	CCheck(g, "Lock", "mmLock", "No moving them with Shift-drag", MmOn);
+	CCheck(g, "Lock", "mmLock", "No moving them by dragging", MmOn);
 
 	Section(g, "Drawing");
 	CStep(g, "Opacity", "alpha", 0.05, 0.1, 1, Pct);
@@ -1959,6 +1984,8 @@ local function BuildGuardians()
 	CCheck(g, "Say where it comes", "panelHint", "On the next lair's row, whether its spot is marked", Box);
 	CCheck(g, "Goblin portal", "boxPortal", "The portal's time left, then the treasury's", Box);
 	CCheck(g, "Rift", "boxRift", "The rift crystals gathered, and its portal", Box);
+	CCheck(g, "Hide when done", "boxRiftHide", "The rift's row goes once you've gone through its portal and killed its boss",
+		function() return Box() and Cfg().boxRift; end);
 	CCheck(g, "Cursed chest", "boxCursed", "The time before it crumbles", Box);
 	CCheck(g, "Boss chests", "boxBoss", "Where they stand; after a victory, the time left to claim the victory chests", Box);
 	CCheck(g, "Caches", "boxCache", "How many stand, their price and the nearest's distance", Box);

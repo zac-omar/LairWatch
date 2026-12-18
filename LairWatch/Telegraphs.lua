@@ -27,6 +27,28 @@ local getn = table.getn;
 
 local DATA = LW.TELE_DATA or { defs = {} };
 TL.defs = DATA.defs or {};
+-- Range rings (not the game's effects): a plain ring round you, any size you like, to judge your
+-- reach by. The melee ring and one for every class, then one for each class, first on its page; all
+-- off by default.
+TL.RANGE_CLASSES = { "WARRIOR", "PALADIN", "HUNTER", "ROGUE", "PRIEST", "DEATHKNIGHT", "SHAMAN", "MAGE",
+	"WARLOCK", "MONK", "DRUID", "DEMONHUNTER" };
+do
+	-- the melee ring: the game's melee reach (every melee strike reaches 10 yd), off by default
+	TL.MELEE_YD = 10;
+	local list = { { id = "range_melee", anyClass = true, melee = true, group = "Range", name = "Melee range (every class)",
+		shape = "circle", size = TL.MELEE_YD, range = true,
+		text = "Your melee reach round you: 10 yd, as far as every melee strike reaches. Set your own radius if something stretches it." },
+		{ id = "range_all", anyClass = true, group = "Range", name = "Range ring (every class)",
+		shape = "circle", size = 30, range = true, text = "A plain ring round you at the radius you set, whatever class you play." } };
+	for i = 1, getn(TL.RANGE_CLASSES) do
+		local c = TL.RANGE_CLASSES[i];
+		table.insert(list, { id = "range_" .. string.lower(c), class = c, group = "Range", name = "Range ring",
+			shape = "circle", size = 30, range = true, text = "A plain ring round you at the radius you set, while you play this class." });
+	end
+	for i = 1, getn(list) do
+		table.insert(TL.defs, list[i]);
+	end
+end
 TL.byId = {};
 for i = 1, getn(TL.defs) do
 	TL.byId[TL.defs[i].id] = TL.defs[i];
@@ -111,6 +133,19 @@ local function Defaults(def)
 	d = {};
 	for k, v in pairs(COMMON) do
 		d[k] = v;
+	end
+	if def.range then
+		-- a range ring: off, always shown while on, a thin line in its class's colour (white for all,
+		-- gold for the melee ring)
+		local c = CLASS_RGB[def.class or ""] or { 1, 1, 1 };
+		d.enabled, d.mode, d.pulseOn, d.length = false, "cooldown", false, def.size or 30;
+		if def.melee then
+			c = { 1, 0.82, 0 };
+		end
+		d.line = { c[1], c[2], c[3], 0.7 };
+		d.fill = { c[1], c[2], c[3], 0.08 };
+		defaults[def.id] = d;
+		return d;
 	end
 	local school = SchoolOf(def);
 	local c = school and SCHOOL_RGB[school] or CLASS_RGB[def.class or ""] or { 1, 1, 1 };
@@ -219,7 +254,7 @@ function TL.CopyLook(def)
 	local from = Settings(def);
 	for i = 1, getn(TL.defs) do
 		local d = TL.defs[i];
-		if d ~= def then
+		if d ~= def and not d.range then
 			local st = Settings(d);
 			for _, k in ipairs(LOOK) do
 				st[k] = Copy(from[k]);
@@ -241,6 +276,8 @@ local have = {          -- read again about once a second
 TL.have = have;
 local owned = {};       -- the defs your hero has
 TL.owned = owned;
+local ranges = {};      -- the range rings for your class (and every class's), kept apart from owned
+TL.ranges = ranges;
 local needLog = false;  -- an owned def reads the combat log
 
 local function HeroClass()
@@ -378,13 +415,97 @@ local function Owns(own)
 	return false;
 end
 
--- How much bigger your talents, sets and jewelry make it (1: as it comes).
+-- A legendary power you wear (AZS_POWERS lists them by name, in the game's language).
+local function Plain(text)
+	return (string.gsub(string.gsub(tostring(text or ""), "|c%x%x%x%x%x%x%x%x", ""), "|r", ""));
+end
+
+local function PowerOn(key, pnames)
+	local list = AZS_POWERS;
+	if type(list) == "table" then
+		for i = 1, getn(list) do
+			local e = list[i];
+			if type(e) == "table" and e.name then
+				local n = Plain(e.name);
+				if n == key then
+					return true;
+				end
+				if type(pnames) == "table" then
+					for j = 1, getn(pnames) do
+						if n == pnames[j] then
+							return true;
+						end
+					end
+				end
+			end
+		end
+	end
+	return LegendOn(key, nil, nil);
+end
+TL.PowerOn = PowerOn;
+
+-- What each skill's own rank cards added to its area, in percent, by spell key. A spell card's area
+-- line is "a25:30:55": what it adds, then the spell's area total before and after the pick. A hand
+-- tells the total now; the pick shows up as the spell's next rank, which then has the total after.
+-- A new run, or a spell gone from your bar, starts from nothing.
+local cardArea, cardRank, cardPend, lastHand = {}, {}, {}, nil;
+TL.cardArea = cardArea;
+
+local function ReadCards()
+	local sp = have.spells;
+	for k in pairs(cardArea) do
+		local s = sp[k];
+		if not s or (tonumber(s.rank) or 1) < (cardRank[k] or 0) then
+			cardArea[k], cardRank[k] = nil, nil;
+		end
+	end
+	local hand = AZS_CARDS;
+	if type(hand) == "table" and hand ~= lastHand and hand.kind ~= "jewel" and type(hand.cards) == "table" then
+		lastHand = hand;
+		for i = 1, getn(hand.cards) do
+			local c = hand.cards[i];
+			if type(c) == "table" and c.key then
+				local key = tostring(c.key);
+				local r = tonumber(c.rank) or 1;
+				local _, _, n, before, after = string.find(tostring(c.lines or ""), "a([%d%.]+):([%d%.]+):([%d%.]+)");
+				if not n then
+					-- a line with no totals: a new spell's starts from nothing
+					_, _, n = string.find(tostring(c.lines or ""), "a([%d%.]+)");
+					if n and tonumber(c.new) == 1 then
+						before, after = "0", n;
+					end
+				end
+				-- a newer hand's card for the same spell wins (the one not picked is forgotten)
+				cardPend[key] = { rank = r, after = tonumber(after) };
+				local s = sp[key];
+				if before and s and (tonumber(s.rank) or 1) == r - 1 then
+					cardArea[key], cardRank[key] = tonumber(before), r - 1;
+				end
+			end
+		end
+	end
+	for key, p in pairs(cardPend) do
+		local s = sp[key];
+		if s and (tonumber(s.rank) or 1) >= p.rank then
+			if p.after then
+				cardArea[key], cardRank[key] = p.after, p.rank;
+			end
+			cardPend[key] = nil;
+		end
+	end
+end
+
+-- How much bigger your talents, sets, jewelry, legendary powers and the skill's own rank cards make
+-- it (1: as it comes). They add up; the run's area stat multiplies the sum (SizeOf).
 local function Grow(def)
+	local f = 1;
+	if def.group == "Spells" and def.spell then
+		f = f + (cardArea[def.spell] or 0) / 100;
+	end
 	local g = def.grow;
 	if not g then
-		return 1;
+		return f;
 	end
-	local f = 1;
 	for i = 1, getn(g) do
 		local e = g[i];
 		if e.talent then
@@ -395,6 +516,10 @@ local function Grow(def)
 			end
 		elseif e.legend then
 			if LegendOn(e.legend, e.lname, e.spell) then
+				f = f + (e.add or 0);
+			end
+		elseif e.power then
+			if PowerOn(e.power, e.pnames) then
 				f = f + (e.add or 0);
 			end
 		end
@@ -435,14 +560,22 @@ local function Refresh(now)
 	ReadSets();
 	have.gear = type(AZS_GEAR) == "table" and AZS_GEAR or {};
 	have.area = ReadArea();
+	ReadCards();
 	for i = getn(owned), 1, -1 do
 		owned[i] = nil;
+	end
+	for i = getn(ranges), 1, -1 do
+		ranges[i] = nil;
 	end
 	needLog = false;
 	for i = 1, getn(TL.defs) do
 		local def = TL.defs[i];
 		local yes;
-		if def.own then
+		if def.range then
+			if def.anyClass or def.class == HeroClass() then
+				table.insert(ranges, def);
+			end
+		elseif def.own then
 			yes = Owns(def.own);
 		else
 			yes = def.spell and sp[def.spell] ~= nil;
@@ -479,8 +612,13 @@ local function Refresh(now)
 end
 TL.Refresh = Refresh;
 
--- Its size now, in yards.
+-- Its size now, in yards. Grown by its skill it may reach 200 yd; your own size stops at 100.
+TL.MAX_GROWN = 200;
 local function SizeOf(def, st)
+	if def.range then
+		-- yours to set, with no upper limit (and no talents or area stat)
+		return max(0.5, tonumber(st.length) or def.size or 30);
+	end
 	local L = tonumber(st.length) or 0;
 	if L > 0 then
 		return min(100, L);
@@ -489,7 +627,7 @@ local function SizeOf(def, st)
 	if Saved().areaStat then
 		s = s * have.area;
 	end
-	return min(100, s);
+	return min(TL.MAX_GROWN, s);
 end
 TL.SizeOf = SizeOf;
 
@@ -1453,6 +1591,13 @@ function TL.Frame()
 				end
 			end
 		end
+		for i = 1, getn(ranges) do
+			local def = ranges[i];
+			local st = Settings(def);
+			if st.enabled and not preview[def.id] then
+				DrawShape(def, st, now, SizeOf(def, st), 1, nil, nil);
+			end
+		end
 	end
 	for id, ends in pairs(preview) do
 		local def = TL.byId[id];
@@ -1466,7 +1611,8 @@ end
 
 -- A new run: nothing carries over.
 function TL.NewRun()
-	for _, store in ipairs({ spots, rings, lastFire, lastHit, dots, died, shields, casts, hitCast, hitSeen }) do
+	for _, store in ipairs({ spots, rings, lastFire, lastHit, dots, died, shields, casts, hitCast, hitSeen,
+		cardArea, cardRank, cardPend }) do
 		for k in pairs(store) do
 			store[k] = nil;
 		end
@@ -1483,7 +1629,9 @@ function TL.Status(print)
 		local def = owned[i];
 		local st = Settings(def);
 		local c = def.spell and cds[def.spell];
-		print(string.format("  %s (%s, %s): %.1f yd%s%s%s", def.name, def.shape, def.group or "?", SizeOf(def, st),
+		local ca = def.spell and cardArea[def.spell];
+		print(string.format("  %s (%s, %s): %.1f yd%s%s%s%s", def.name, def.shape, def.group or "?", SizeOf(def, st),
+			ca and ca > 0 and string.format(" (+%g%% area from its cards)", ca) or "",
 			st.enabled and "" or ", hidden",
 			c and c.max and string.format(", cooldown %.1f of %.1f s%s", c.left or 0, c.max, c.waits and ", waits" or "") or "",
 			def.followNow and ", follows you" or ""));

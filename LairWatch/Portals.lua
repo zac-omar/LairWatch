@@ -31,7 +31,7 @@ PR.OPEN_SECONDS = 25;   -- [vault] open_seconds
 PR.SOON = 5;            -- its last seconds, in the "soon" colour
 
 local vault = nil;      -- the goblin portal standing: { mx, my, run, at, timed }
-local rift = { got = 0, need = 0, open = false, sealed = false };
+local rift = { got = 0, need = 0, open = false, sealed = false, boss = false, done = false };
 local lastLine, lastM;
 local seenLine = false; -- a line came this run without the goblin portal (so its next mark is new)
 PR.rift = rift;
@@ -104,6 +104,10 @@ local function Read()
 			rift.mark = rift.mark or mk;
 		end
 	end
+	-- a new rift sealed again after the last one was done: that one counts afresh
+	if rift.done and rift.sealed and not rift.open and rift.got < rift.need then
+		rift.done, rift.boss = false, false;
+	end
 	if v then
 		if not vault then
 			-- timed only when it came while this addon watched (a line without it came before)
@@ -125,7 +129,30 @@ PR.Read = Read;
 function PR.NewRun()
 	vault, lastLine, lastM, seenLine = nil, nil, nil, false;
 	rift.got, rift.need, rift.open, rift.sealed, rift.mark = 0, 0, false, false, nil;
+	rift.boss, rift.done = false, false;
 end
+
+-- The rift's boss (AZS_UNITS' rows of kind "rift", the boss the open portal brings): seen alive,
+-- then gone (or at 0 health), the rift is done.
+local function RiftBoss()
+	local units = AZS_UNITS;
+	if type(units) ~= "table" then
+		return;
+	end
+	local alive = false;
+	for i = 1, table.getn(units) do
+		local u = units[i];
+		if type(u) == "table" and u.kind == "rift" and (tonumber(u.hp) or 1) > 0 then
+			alive = true;
+		end
+	end
+	if alive then
+		rift.boss, rift.done = true, false;
+	elseif rift.boss then
+		rift.boss, rift.done = false, true;
+	end
+end
+PR.RiftBoss = RiftBoss;
 
 -- A portal's height on the ground: the ground under you (LW.GroundZ: kept through a jump) when it
 -- is first seen, and again when you stand within 3 yd of it on the ground. `rec.z` keeps it.
@@ -185,10 +212,10 @@ function PR.Treasury()
 	return v.st, max(0, left);
 end
 
--- The rift portal's world place, when it stands.
+-- The rift portal's world place, when it stands (and its rift isn't done).
 function PR.RiftPortal()
 	Read();
-	local mk = rift.mark;
+	local mk = not rift.done and rift.mark;
 	if not mk then
 		return nil;
 	end
@@ -220,9 +247,12 @@ function PR.Rows(cfg)
 			end
 		end
 	end
-	if cfg.boxRift and rift.need > 0 then
+	RiftBoss();
+	if cfg.boxRift and rift.need > 0 and not (rift.done and cfg.boxRiftHide) then
 		local status;
-		if rift.open then
+		if rift.boss then
+			status = "boss up";
+		elseif rift.open then
 			status = "portal open";
 		elseif rift.got >= rift.need then
 			status = string.format("%d / %d crystals", rift.got, rift.need);

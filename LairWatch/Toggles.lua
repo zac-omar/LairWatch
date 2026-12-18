@@ -1,4 +1,5 @@
--- LairWatch: two buttons by the minimap that flip the game's own settings without opening them.
+-- LairWatch: two buttons on the minimap's edge (round, like the compass; or squares beside it, a
+-- setting) that flip the game's own settings without opening them.
 --
 --   * Spell effects: the Video window's Screen & Effects > Spell Effects slider (the CVar
 --     azsCombatFxLimit, AzerothSurvivors\Graphics.lua: Off 4, Low 3, Medium 2, Full 0, Auto 5).
@@ -115,10 +116,19 @@ end
 local holder, buttons = nil, {};
 local ORDER = { "fx", "nums" };
 local LABEL = { fx = "FX", nums = "123" };
+local ANGLE = { fx = "mmFxAngle", nums = "mmNumsAngle" };
+local ANGLE0 = { fx = 229, nums = 253 };
 local TIP = {
 	fx = { "Spell effects", "The game's Spell Effects setting (Video > Screen & Effects)" },
 	nums = { "Damage numbers", "The game's Show damage setting (Interface > Floating Combat Text)" },
 };
+local FLAT = { bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1,
+	insets = { left = 1, right = 1, top = 1, bottom = 1 } };
+
+local function Ring(cfg)
+	return (cfg and cfg.mmStyle or "ring") ~= "side";
+end
+TG.Ring = Ring;
 
 local function Look(b)
 	local cfg = Cfg();
@@ -140,31 +150,94 @@ local function Look(b)
 	b.on = on;
 end
 
+-- Its look: round on the ring (the compass's own border, icon and highlight), or a square.
+local function Skin(b, ring, size)
+	if b.ring == ring and b.size == size then
+		return;
+	end
+	b.ring, b.size = ring, size;
+	b.icon:ClearAllPoints();
+	b.mark:ClearAllPoints();
+	b.label:ClearAllPoints();
+	if ring then
+		b:SetWidth(31);
+		b:SetHeight(31);
+		b:SetBackdrop(nil);
+		b:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight");
+		b.icon:SetTexCoord(0.05, 0.95, 0.05, 0.95);
+		b.icon:SetWidth(20);
+		b.icon:SetHeight(20);
+		b.icon:SetPoint("TOPLEFT", b, "TOPLEFT", 6, -5);
+		b.mark:SetWidth(16);
+		b.mark:SetHeight(16);
+		b.mark:SetPoint("CENTER", b.icon, "CENTER", 0, 0);
+		b.label:SetPoint("CENTER", b.icon, "CENTER", 0, 0);
+		b.border:Show();
+	else
+		b:SetWidth(size);
+		b:SetHeight(size);
+		b:SetBackdrop(FLAT);
+		b:SetBackdropColor(0, 0, 0, 0.6);
+		b:SetBackdropBorderColor(0, 0, 0, 1);
+		b:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square");
+		b.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92);
+		b.icon:SetPoint("TOPLEFT", b, "TOPLEFT", 1, -1);
+		b.icon:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -1, 1);
+		b.mark:SetPoint("TOPLEFT", b, "TOPLEFT", 3, -3);
+		b.mark:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -3, 3);
+		b.label:SetPoint("BOTTOM", b, "BOTTOM", 0, 2);
+		b.border:Hide();
+	end
+end
+
+-- On the ring: at its angle, as far out as the compass.
+local function PlaceOnRing(b, cfg)
+	local mm = Minimap or UIParent;
+	local a = (tonumber(cfg[ANGLE[b.which]]) or ANGLE0[b.which]) * math.pi / 180;
+	local r = (mm:GetWidth() or 140) / 2 + 10;
+	b:ClearAllPoints();
+	b:SetPoint("CENTER", mm, "CENTER", r * math.cos(a), r * math.sin(a));
+end
+TG.PlaceOnRing = PlaceOnRing;
+
+-- On the ring, a drag takes it round the edge with the cursor.
+local function DragRound(b)
+	local cfg = Cfg();
+	local mm = Minimap;
+	if not (cfg and mm) then
+		return;
+	end
+	local x, y = GetCursorPosition();
+	local sc = mm:GetEffectiveScale() or 1;
+	local cx, cy = mm:GetCenter();
+	if x and cx then
+		cfg[ANGLE[b.which]] = math.floor(math.atan2(y / sc - cy, x / sc - cx) * 180 / math.pi + 0.5) % 360;
+		PlaceOnRing(b, cfg);
+	end
+end
+TG.DragRound = DragRound;
+
 local function Make(which)
 	local b = CreateFrame("Button", "LairWatchToggle_" .. which, holder);
 	b.which = which;
 	b:SetFrameStrata("MEDIUM");
-	b:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1,
-		insets = { left = 1, right = 1, top = 1, bottom = 1 } });
-	b:SetBackdropColor(0, 0, 0, 0.6);
-	b:SetBackdropBorderColor(0, 0, 0, 1);
+	b:SetFrameLevel(((Minimap and Minimap:GetFrameLevel()) or 0) + 10);
 	local ic = b:CreateTexture(nil, "ARTWORK");
 	ic:SetTexture(ICON[which]);
-	ic:SetTexCoord(0.08, 0.92, 0.08, 0.92);
-	ic:SetPoint("TOPLEFT", b, "TOPLEFT", 1, -1);
-	ic:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -1, 1);
 	b.icon = ic;
 	local mk = b:CreateTexture(nil, "OVERLAY");
 	mk:SetTexture(OFF_MARK);
-	mk:SetPoint("TOPLEFT", b, "TOPLEFT", 3, -3);
-	mk:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -3, 3);
 	mk:SetAlpha(0.85);
 	b.mark = mk;
+	local bd = b:CreateTexture(nil, "OVERLAY");
+	bd:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder");
+	bd:SetWidth(53);
+	bd:SetHeight(53);
+	bd:SetPoint("TOPLEFT", b, "TOPLEFT", 0, 0);
+	b.border = bd;
 	local lb = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall");
-	lb:SetPoint("BOTTOM", b, "BOTTOM", 0, 2);
 	lb:SetTextColor(1, 1, 1);
 	b.label = lb;
-	b:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square");
 	b:RegisterForClicks("LeftButtonUp");
 	b:RegisterForDrag("LeftButton");
 	b:SetScript("OnClick", function(self)
@@ -176,15 +249,27 @@ local function Make(which)
 			self:GetScript("OnEnter")(self);
 		end
 	end);
-	b:SetScript("OnDragStart", function()
+	b:SetScript("OnDragStart", function(self)
 		local cfg = Cfg();
-		if cfg and not cfg.mmLock and IsShiftKeyDown() then
+		if not cfg or cfg.mmLock then
+			return;
+		end
+		if Ring(cfg) then
+			self:SetScript("OnUpdate", function() DragRound(self); end);
+		elseif IsShiftKeyDown() then
 			holder:StartMoving();
+			self.moving = true;
 		end
 	end);
-	b:SetScript("OnDragStop", function()
-		holder:StopMovingOrSizing();
-		TG.SaveSpot();
+	b:SetScript("OnDragStop", function(self)
+		self:SetScript("OnUpdate", nil);
+		if self.moving then
+			self.moving = nil;
+			holder:StopMovingOrSizing();
+			TG.SaveSpot();
+		elseif LW.OnSettingsChanged then
+			LW.OnSettingsChanged();
+		end
 	end);
 	b:SetScript("OnEnter", function(self)
 		local cfg = Cfg();
@@ -197,7 +282,7 @@ local function Make(which)
 		GameTooltip:AddLine(TIP[self.which][2], 1, 1, 1, true);
 		GameTooltip:AddLine("Click: turn " .. (TG.On(self.which) and "off" or "on"), 1, 1, 1);
 		if not cfg.mmLock then
-			GameTooltip:AddLine("Shift-drag: move these buttons", 1, 1, 1);
+			GameTooltip:AddLine(Ring(cfg) and "Drag: move it round the minimap" or "Shift-drag: move these buttons", 1, 1, 1);
 		end
 		GameTooltip:Show();
 	end);
@@ -208,12 +293,15 @@ local function Make(which)
 	return b;
 end
 
--- Where the holder sits: by the minimap's side (mmSide) and moved by (mmX, mmY) from there.
+-- Where the holder sits beside the minimap: by its side (mmSide) and moved by (mmX, mmY) from there.
+-- On the ring it's only a point at the minimap's middle that the buttons hang from.
 local function Anchor(cfg)
 	local mm = Minimap or UIParent;
 	local side = cfg.mmSide or "left";
 	holder:ClearAllPoints();
-	if side == "right" then
+	if Ring(cfg) then
+		holder:SetPoint("CENTER", mm, "CENTER", 0, 0);
+	elseif side == "right" then
 		holder:SetPoint("TOPLEFT", mm, "TOPRIGHT", 4 + (cfg.mmX or 0), cfg.mmY or 0);
 	elseif side == "below" then
 		holder:SetPoint("TOPLEFT", mm, "BOTTOMLEFT", cfg.mmX or 0, -4 + (cfg.mmY or 0));
@@ -222,10 +310,10 @@ local function Anchor(cfg)
 	end
 end
 
--- After a shift-drag: the move kept as the nudge from the side's own spot.
+-- After a shift-drag (beside it): the move kept as the nudge from the side's own spot.
 function TG.SaveSpot()
 	local cfg = Cfg();
-	if not (cfg and holder) then
+	if not (cfg and holder) or Ring(cfg) then
 		return;
 	end
 	local hx, hy = holder:GetLeft(), holder:GetTop();
@@ -260,6 +348,7 @@ function TG.Refresh()
 		holder:RegisterEvent("PLAYER_ENTERING_WORLD");
 		TG.holder = holder;
 	end
+	local ring = Ring(cfg);
 	local size = math.max(14, math.min(48, cfg.mmSize or 24));
 	local gap = math.max(0, math.min(20, cfg.mmGap or 4));
 	local across = cfg.mmSide == "below";
@@ -269,13 +358,16 @@ function TG.Refresh()
 		local b = buttons[which] or Make(which);
 		local want = cfg.mmButtons and cfg[which == "fx" and "mmFx" or "mmNums"];
 		if want then
-			b:SetWidth(size);
-			b:SetHeight(size);
-			b:ClearAllPoints();
-			if across then
-				b:SetPoint("TOPLEFT", holder, "TOPLEFT", shown * (size + gap), 0);
+			Skin(b, ring, size);
+			if ring then
+				PlaceOnRing(b, cfg);
 			else
-				b:SetPoint("TOPLEFT", holder, "TOPLEFT", 0, -shown * (size + gap));
+				b:ClearAllPoints();
+				if across then
+					b:SetPoint("TOPLEFT", holder, "TOPLEFT", shown * (size + gap), 0);
+				else
+					b:SetPoint("TOPLEFT", holder, "TOPLEFT", 0, -shown * (size + gap));
+				end
 			end
 			b:SetAlpha(cfg.mmAlpha or 1);
 			b:Show();
@@ -289,8 +381,15 @@ function TG.Refresh()
 		holder:Hide();
 		return;
 	end
-	holder:SetWidth(across and (shown * size + (shown - 1) * gap) or size);
-	holder:SetHeight(across and size or (shown * size + (shown - 1) * gap));
+	if ring then
+		holder:SetWidth(1);
+		holder:SetHeight(1);
+		holder:SetClampedToScreen(false);
+	else
+		holder:SetWidth(across and (shown * size + (shown - 1) * gap) or size);
+		holder:SetHeight(across and size or (shown * size + (shown - 1) * gap));
+		holder:SetClampedToScreen(true);
+	end
 	Anchor(cfg);
 	holder:Show();
 end
