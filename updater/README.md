@@ -1,6 +1,7 @@
 # Lair Watch - one-click update & play
 
-**`LairWatch-Play.exe`** keeps the addon up to date for you and starts the game.
+**`LairWatch-Play.exe`** keeps the addon up to date for you, then opens the game's own launcher, which
+updates the game and starts it (just like the game's shortcut).
 It carries the game's icon, so it looks like what it launches.
 
 ## Use it
@@ -10,9 +11,10 @@ It carries the game's icon, so it looks like what it launches.
 2. Double-click it whenever you want to play.
 
 Each time, it checks GitHub for the newest Lair Watch, installs it if there's a
-new one, then launches the game. If you're already up to date it just starts the
-game; if your internet or GitHub is down it skips the check and starts the game
-anyway. (Want it on your desktop? Right-click -> *Send to -> Desktop (create
+new one, then opens the game's launcher (`AzerothSurvivorsLauncher.exe`), so the
+game's own patches still install. If you're already up to date it just opens the
+launcher; if your internet or GitHub is down it skips the check and opens it
+anyway. (A game folder with no launcher gets the game started directly.) (Want it on your desktop? Right-click -> *Send to -> Desktop (create
 shortcut)* and launch from there.)
 
 The first time, Windows SmartScreen may say "Windows protected your PC" because
@@ -67,7 +69,7 @@ it is locked down:
 
 If you'd rather not run the `.exe`, you can run the script directly: right-click
 `LairWatch-Update.ps1` -> *Run with PowerShell*. (Run that way it only updates
-the addon and launches the game; it won't self-update, which is fine.)
+the addon and opens the game's launcher; it won't self-update, which is fine.)
 
 ## Releasing an update (maintainers)
 

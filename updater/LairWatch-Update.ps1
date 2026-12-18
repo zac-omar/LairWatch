@@ -1,8 +1,10 @@
 # ============================================================================
 #  Lair Watch - update and play  (the logic; LairWatch-Play.exe just runs this)
 #
-#  It keeps ONE thing current - the Lair Watch addon - and then starts the game.
-#  It can also keep ITSELF current (see "self-update" below), safely.
+#  It keeps ONE thing current - the Lair Watch addon - and then opens the game's
+#  own launcher (AzerothSurvivorsLauncher.exe), which updates the game and starts
+#  it, the same as the game's own shortcut. It can also keep ITSELF current (see
+#  "self-update" below), safely.
 #
 #  Safety, by design:
 #    * It only ever reads the public GitHub repo it was built for, over HTTPS.
@@ -25,18 +27,20 @@
 #      and the built-in logic runs instead. A hacked GitHub account that lacks the
 #      private key cannot make the updater run new code.
 # ============================================================================
-## logic-version: 1
+## logic-version: 2
 $ErrorActionPreference = 'Stop'
 
 $Repo      = 'zac-omar/LairWatch'
 $AddonName = 'LairWatch'
 $ExeName   = 'AzerothSurvivorsGame.exe'
+# the game's own launcher: it patches the game, then starts it (the game's shortcut runs it)
+$LauncherName = 'AzerothSurvivorsLauncher.exe'
 $MaxZip    = 60MB
 # the only file types an addon download may contain (anything else -> refuse)
 $AllowExt  = @('.lua', '.toc', '.tga', '.blp', '.txt', '.md', '.xml', '.ttf', '.otf', '.ogg', '.mp3', '.wav')
 
 # This script's logic version. MUST equal the "## logic-version:" header above.
-$LW_LOGIC_VER = 1
+$LW_LOGIC_VER = 2
 # The author's PUBLIC signing key. Safe to publish. Only the matching PRIVATE key
 # (kept off GitHub) can sign a manifest this will accept. Rotating it needs a new exe.
 $LW_PUBKEY = '<RSAKeyValue><Modulus>vHY6LFaJrlw5MTCMCDjAPdxChcYdYalk40PuxOInC9c4ES8haaEPW9pO2tc9N1q5JJCToxJx4IL1aRns8y/98IjRFF7OolYCNIyq3zmOeFW7cmYlLHapymBXWpIYKMqUXVQpcRlP9lJNFn1ieWJjhjXLxErRNBwDnbux2aWoy8N7OZeDL7FjDyYNh8ffB7uA+Dsv9j0y/OQ08EmfXu+kJfJVIhM+M4mYHTPgKFWFavtWE4WrCK0FhdC4McLv9oP6VupEjJbrlXK2Qu4eHNK/J9YvuYQLcz8I4mWAD+0wcBRdtj78myAsHekhpJzyPaH+ZPwiFlbprKVXksTDXXU5wQ==</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>'
@@ -264,16 +268,28 @@ try {
     Say ("Update skipped (the game will still start): " + $_.Exception.Message)
 }
 
-# ---- start the game (or leave a running game to a /reload) ----
+# ---- start the game through its own launcher (or leave a running game to a /reload) ----
+# Is this program running from THIS game folder? (a copy elsewhere doesn't count;
+# a process whose path can't be read is counted, to be safe)
+function LWRunning($path) {
+    $full = [IO.Path]::GetFullPath($path)
+    $procs = @(Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($path)) -ErrorAction SilentlyContinue)
+    return [bool]($procs | Where-Object { -not $_.Path -or ([IO.Path]::GetFullPath($_.Path) -eq $full) })
+}
 try {
-    $running = Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($ExeName)) -ErrorAction SilentlyContinue
-    if ($running) {
+    $launcher = Join-Path $gameDir $LauncherName
+    $hasLauncher = Test-Path -LiteralPath $launcher
+    if ((LWRunning $exe) -or ($hasLauncher -and (LWRunning $launcher))) {
         Say "The game is already running - type /reload in game to load the update."
         Start-Sleep -Seconds 2
+    } elseif ($hasLauncher) {
+        # the launcher checks for a game update, installs it, then starts the game
+        Say "Opening the game's launcher (it updates the game, then starts it)..."
+        Start-Process -FilePath $launcher -WorkingDirectory $gameDir
     } else {
         Say "Starting the game..."
         Start-Process -FilePath $exe -WorkingDirectory $gameDir
     }
 } catch {
-    Popup("Updated, but couldn't start the game automatically.`n`nStart $ExeName yourself.`n`n$($_.Exception.Message)")
+    Popup("Updated, but couldn't start the game automatically.`n`nStart it the usual way (the game's launcher).`n`n$($_.Exception.Message)")
 }
