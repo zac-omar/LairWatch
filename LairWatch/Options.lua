@@ -2073,6 +2073,21 @@ local function BuildGuardians()
 		end
 	end) } });
 
+	-- teleport portals (Portals.lua)
+	Section(g, "Teleport portals");
+	Text(g, "", nil, function()
+		return "A teleport portal (to a wing, or a tower's next floor) moves everyone about 42 seconds after it opens."
+			.. " Each one open gets its own ring and time. Its time shows when it opened while LairWatch watched."
+			.. " The last seconds and the timer's look are the goblin portal's.";
+	end, 44, true);
+	CCheck(g, "Ring on the ground", "teleRing", "Round each teleport portal, its fill draining to the move");
+	local function TRing() return Cfg().teleRing; end
+	CStep(g, "Ring size", "teleRingYd", 0.5, 1, 15, Yd, TRing);
+	CStep(g, "Fill", "teleRingFill", 0.05, 0, 1, function(v) return v <= 0 and "none" or Pct(v); end, TRing);
+	CCheck(g, "Time over it", "teleRingText", "The seconds until it moves you, over the portal", TRing);
+	CCheck(g, "In the timer", "teleTimer", "The movable timer (and arrow) shows the soonest teleport portal when no goblin portal stands");
+	CColor(g, "Colour", "teleport");
+
 	-- the chests (Chests.lua)
 	Section(g, "Chests");
 	Text(g, "", nil, function()

@@ -132,6 +132,12 @@ local DEFAULTS = {
 	portalTextSize = 16,
 	portalAlpha = 1,
 	portalLocked = false,
+	-- teleport portals (Portals.lua): a ring round each with its time until it moves you
+	teleRing = true,        -- a ring round each on the ground
+	teleRingYd = 4,         -- its radius
+	teleRingFill = 0.25,    -- its fill, draining to the move (0: no fill)
+	teleRingText = true,    -- the time over it
+	teleTimer = true,       -- in the movable timer (and arrow) when no goblin portal stands
 	-- the chests (Chests.lua): a ring on each, the cursed chest's time left, and a movable timer
 	-- for each kind with an optional arrow to the nearest
 	chestCacheRing = true,   -- a ring round each cache (its price over it)
@@ -224,6 +230,7 @@ local COLOR_DEFAULTS = {
 	timerSoon = { 1, 0.35, 0.2 }, -- and in its last seconds
 	portal = { 0.4, 1, 0.45 },    -- the goblin portal: its ring, timer and arrow
 	portalSoon = { 1, 0.35, 0.2 }, -- and in its last seconds
+	teleport = { 0.45, 0.75, 1 }, -- a teleport portal: its ring, row and timer
 	rift = { 0.65, 0.55, 1 },     -- the rift's row in the timers box
 	bar = { 1, 0.85, 0.45 },      -- the timers box's bars
 	chestCache = { 0.95, 0.75, 0.45 }, -- a cache: its ring, row and arrow
@@ -1872,7 +1879,7 @@ local function UpdatePanel()
 	for _, e in ipairs(extra) do
 		local c = COLOR[e[3]] or COLOR.portal;
 		local status = e[2];
-		if e[3] == "portal" or e[3] == "portalSoon" then
+		if e[3] == "portal" or e[3] == "portalSoon" or e[3] == "teleport" then
 			status = Hex(c[1], c[2], c[3]) .. status .. "|r";
 		end
 		Put(e[1], status, c, e[4], c);
