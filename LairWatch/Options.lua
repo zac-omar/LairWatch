@@ -1987,6 +1987,7 @@ local function BuildGuardians()
 	CCheck(g, "Hide when done", "boxRiftHide", "The rift's row goes once you've gone through its portal and killed its boss",
 		function() return Box() and Cfg().boxRift; end);
 	CCheck(g, "Cursed chest", "boxCursed", "The time before it crumbles", Box);
+	CCheck(g, "Goblins caught", "boxGoblins", "Each goblin treasury's goblins caught this run", Box);
 	CCheck(g, "Boss chests", "boxBoss", "Where they stand; after a victory, the time left to claim the victory chests", Box);
 	CCheck(g, "Caches", "boxCache", "How many stand, their price and the nearest's distance", Box);
 	CChoice(g, "Order", "boxSort", { { "lair", "By lair", 70 }, { "time", "What comes first", 120 } }, Box);
@@ -2072,6 +2073,26 @@ local function BuildGuardians()
 			LW.portals.Place();
 		end
 	end) } });
+
+	-- the treasury's goblins (Goblins.lua)
+	Section(g, "Treasury goblins");
+	Text(g, "", nil, function()
+		return "In the goblin treasury, a skull over every treasure goblin (drawn by LairWatch: the game's raid marks need"
+			.. " a unit you can target, and there are only 8), or a ring under each. The timers box shows the goblins caught"
+			.. " out of how many, and after each treasury what it came to.";
+	end, 44, true);
+	CCheck(g, "Mark the goblins", "goblinMark", "A mark on every treasure goblin while the treasury stands");
+	local function GM() return Cfg().goblinMark; end
+	CChoice(g, "Mark", "goblinMarkHow", { { "skull", "Skull", 60 }, { "ring", "Ring", 60 }, { "both", "Both", 60 } }, GM);
+	CStep(g, "Skull size", "goblinMarkSize", 2, 12, 64, function(v) return string.format("%d", v); end,
+		function() return Cfg().goblinMark and Cfg().goblinMarkHow ~= "ring"; end);
+	CStep(g, "Ring size", "goblinRingYd", 0.5, 0.5, 6, Yd, function() return Cfg().goblinMark and Cfg().goblinMarkHow ~= "skull"; end);
+	CStep(g, "Opacity", "goblinMarkAlpha", 0.05, 0.1, 1, Pct, GM);
+	CStep(g, "Only when left", "goblinMarkLeft", 1, 0, 96, function(v) return v <= 0 and "always" or string.format("%d or fewer", v); end, GM);
+	CCheck(g, "Bodyguards too", "goblinGuards", "A cross over each goblin bodyguard", GM);
+	CCheck(g, "In the timer", "goblinArrow", "The movable timer (and arrow) points at the nearest goblin, with how many are left");
+	CColor(g, "Colour", "goblin");
+	CColor(g, "Bodyguards", "goblinGuard");
 
 	-- teleport portals (Portals.lua)
 	Section(g, "Teleport portals");

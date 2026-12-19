@@ -605,7 +605,9 @@ function PR.Rows(cfg)
 	if cfg.boxPortal then
 		local st, tl = PR.Treasury();
 		if st then
-			table.insert(out, { "Goblin treasury", st == "enter" and "stepping in" or Clock(tl) .. " left", "portal" });
+			local got, of = tonumber(AZS_VAULT.got), tonumber(AZS_VAULT.of);
+			local caught = (st == "open" and got and of and of > 0) and string.format("%d / %d · ", got, of) or "";
+			table.insert(out, { "Goblin treasury", st == "enter" and "stepping in" or caught .. Clock(tl) .. " left", "portal" });
 		else
 			local v = PR.Vault();
 			if v then
@@ -676,6 +678,7 @@ local function Ring(key, H, x, y, z, R, c, fill, p, soon, text, cfg)
 	end
 end
 
+PR.Ring = Ring;
 PR.MAX_TELE_RINGS = 8;
 function PR.Frame()
 	local cfg = LW.Settings();
@@ -741,8 +744,17 @@ local function ShowFrame(k)
 	F.arrow:SetTexCoord(col / grid, (col + 1) / grid, row / grid, (row + 1) / grid);
 end
 
--- What it points at: the goblin portal, else (if set) the rift's open portal.
+-- What it points at: in the treasury the nearest goblin left (with the treasury's time), else the
+-- goblin portal, else a teleport portal, else (if set) the rift's open portal.
 local function Target(cfg)
+	local GB = LW.goblins;
+	if cfg.goblinArrow and GB then
+		local g, n = GB.Nearest();
+		if g then
+			local _, tl = PR.Treasury();
+			return g, string.format(n == 1 and "%d goblin left" or "%d goblins left", n), tl;
+		end
+	end
 	local v = PR.Vault();
 	if v and v.x then
 		return v, "Goblin portal", v.left;
@@ -844,7 +856,8 @@ local function Update(elapsed)
 		end
 	end
 	local soon = left and left <= PR.SOON;
-	local c = soon and LW.COLOR.portalSoon or (name == "Teleport portal" and LW.COLOR.teleport) or LW.COLOR.portal;
+	local c = soon and LW.COLOR.portalSoon or (name == "Teleport portal" and LW.COLOR.teleport)
+		or (name and string.find(name, "goblin") and LW.COLOR.goblin) or LW.COLOR.portal;
 	F.arrow:SetVertexColor(c[1], c[2], c[3], 1);
 	if cfg.portalLabel then
 		F.label:SetText(name);

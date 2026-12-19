@@ -85,6 +85,7 @@ local DEFAULTS = {
 	boxRift = true,    -- the rift's crystals
 	boxRiftHide = true, -- the rift's row goes once its boss is dead
 	boxCursed = true,  -- the cursed chest's time left (Chests.lua)
+	boxGoblins = true, -- each goblin treasury's goblins caught this run (Goblins.lua)
 	boxBoss = true,    -- the boss chests, and after a victory the victory chests' claim time
 	boxCache = true,   -- the caches standing, their price and the nearest's distance
 	boxSort = "lair",  -- "lair": by number; "time": awake, then asleep nearest, then the soonest timers
@@ -138,6 +139,15 @@ local DEFAULTS = {
 	teleRingFill = 0.25,    -- its fill, draining to the move (0: no fill)
 	teleRingText = true,    -- the time over it
 	teleTimer = true,       -- in the movable timer (and arrow) when no goblin portal stands
+	-- the treasury's goblins (Goblins.lua): a skull raid mark over each, or a ring under each
+	goblinMark = true,      -- mark them
+	goblinMarkHow = "skull", -- "skull" over each, "ring" under each, or "both"
+	goblinMarkSize = 24,    -- the skull's size
+	goblinMarkAlpha = 1,
+	goblinRingYd = 1.5,     -- the ring's radius
+	goblinMarkLeft = 0,     -- only once this many or fewer are left (0: always)
+	goblinGuards = false,   -- the bodyguards too (a cross)
+	goblinArrow = true,     -- the movable timer (and arrow) points at the nearest goblin in the treasury
 	-- the chests (Chests.lua): a ring on each, the cursed chest's time left, and a movable timer
 	-- for each kind with an optional arrow to the nearest
 	chestCacheRing = true,   -- a ring round each cache (its price over it)
@@ -231,6 +241,8 @@ local COLOR_DEFAULTS = {
 	portal = { 0.4, 1, 0.45 },    -- the goblin portal: its ring, timer and arrow
 	portalSoon = { 1, 0.35, 0.2 }, -- and in its last seconds
 	teleport = { 0.45, 0.75, 1 }, -- a teleport portal: its ring, row and timer
+	goblin = { 1, 0.82, 0.2 },    -- the treasury's goblins: their rings, the caught row, the timer
+	goblinGuard = { 0.85, 0.3, 0.25 }, -- their bodyguards' rings
 	rift = { 0.65, 0.55, 1 },     -- the rift's row in the timers box
 	bar = { 1, 0.85, 0.45 },      -- the timers box's bars
 	chestCache = { 0.95, 0.75, 0.45 }, -- a cache: its ring, row and arrow
@@ -1566,6 +1578,10 @@ local function DrawFrame()
 	if LW.chests then
 		LW.chests.Frame();
 	end
+	-- the treasury's goblins: their skulls or rings (Goblins.lua)
+	if LW.goblins then
+		LW.goblins.Frame();
+	end
 	D.Finish();
 end
 LW.DrawFrame = DrawFrame;
@@ -1760,6 +1776,9 @@ local function UpdatePanel()
 	if LW.chests then
 		extra = LW.chests.Rows(CFG, extra);
 	end
+	if LW.goblins then
+		extra = LW.goblins.Rows(CFG, extra);
+	end
 	if not (CFG and CFG.panel and Active() and (#S.order > 0 or #extra > 0)) then
 		if panel:IsShown() then
 			panel:Hide();
@@ -1879,7 +1898,7 @@ local function UpdatePanel()
 	for _, e in ipairs(extra) do
 		local c = COLOR[e[3]] or COLOR.portal;
 		local status = e[2];
-		if e[3] == "portal" or e[3] == "portalSoon" or e[3] == "teleport" then
+		if e[3] == "portal" or e[3] == "portalSoon" or e[3] == "teleport" or e[3] == "goblin" then
 			status = Hex(c[1], c[2], c[3]) .. status .. "|r";
 		end
 		Put(e[1], status, c, e[4], c);
@@ -2177,6 +2196,10 @@ SlashCmdList["LAIRWATCH"] = function(msg)
 			end
 		elseif LW.OpenTelegraphs then
 			LW.OpenTelegraphs();
+		end
+	elseif cmd == "goblins" or cmd == "goblin" then
+		if LW.goblins then
+			LW.goblins.Status(Print);
 		end
 	elseif cmd == "sound" or cmd == "sounds" then
 		if arg == "status" then

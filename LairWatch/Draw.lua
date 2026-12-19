@@ -50,6 +50,7 @@ for _, layer in ipairs({ "BACKGROUND", "BORDER", "ARTWORK", "OVERLAY" }) do
 	pools[layer] = { list = {}, used = 0, shown = 0, layer = layer };
 end
 local labels = { list = {}, used = 0, shown = 0 };
+local icons = { list = {}, used = 0, shown = 0 };
 D.count = 0;
 
 -- Calls sent to the client this frame (/lairs perf).
@@ -1410,6 +1411,42 @@ function D.Label(x, y, text, r, g, b, a, size)
 	end
 end
 
+-- An icon on the screen (a raid mark over a goblin), its bottom at (x, y); as Label.
+function D.Icon(x, y, tex, size, a)
+	if not x or x < -100 or x > screenW + 100 or y < -50 or y > screenH + 100 then
+		return;
+	end
+	icons.used = icons.used + 1;
+	local t = icons.list[icons.used];
+	if not t then
+		t = canvas:CreateTexture(nil, "OVERLAY");
+		icons.list[icons.used] = t;
+	end
+	if t.tex ~= tex then
+		t:SetTexture(tex);
+		t.tex = tex;
+	end
+	if t.size ~= size then
+		t:SetWidth(size);
+		t:SetHeight(size);
+		t.size = size;
+	end
+	if t.a ~= a then
+		t:SetAlpha(a);
+		t.a = a;
+	end
+	if not t.x or abs(t.x - x) > 0.33 or abs(t.y - y) > 0.33 then
+		t:ClearAllPoints();
+		t:SetPoint("BOTTOM", canvas, "BOTTOMLEFT", x, y);
+		t.x, t.y = x, y;
+	end
+	if not t.on then
+		t:Show();
+		t.on = true;
+	end
+end
+D.icons = icons;
+
 -- A world point on the screen (UIParent units), when it is on it.
 function D.Screen(x, y, z)
 	if type(AZS_ProjectWorldPoint) ~= "function" then
@@ -1470,6 +1507,15 @@ function D.Finish()
 	end
 	labels.shown = labels.used;
 	labels.used = 0;
+	for i = icons.used + 1, icons.shown do
+		local t = icons.list[i];
+		if t and t.on then
+			t:Hide();
+			t.on = false;
+		end
+	end
+	icons.shown = icons.used;
+	icons.used = 0;
 	if D.startMs then
 		local ms = Ms() - D.startMs;
 		D.startMs = nil;
