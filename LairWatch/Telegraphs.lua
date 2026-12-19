@@ -28,18 +28,23 @@ local getn = table.getn;
 local DATA = LW.TELE_DATA or { defs = {} };
 TL.defs = DATA.defs or {};
 -- Range rings (not the game's effects): a plain ring round you, any size you like, to judge your
--- reach by. The melee ring and one for every class, then one for each class, first on its page; all
--- off by default.
+-- reach by. Each class's melee ring, one ring for every class, then one for each class: on a class's
+-- page its melee ring, the every-class ring and its own ring, first; all off by default.
 TL.RANGE_CLASSES = { "WARRIOR", "PALADIN", "HUNTER", "ROGUE", "PRIEST", "DEATHKNIGHT", "SHAMAN", "MAGE",
 	"WARLOCK", "MONK", "DRUID", "DEMONHUNTER" };
 do
-	-- the melee ring: the game's melee reach (every melee strike reaches 10 yd), off by default
+	-- the melee ring: the game's melee reach (every melee strike reaches 10 yd), its own for each
+	-- class (so turning it on for one leaves the others), off by default
 	TL.MELEE_YD = 10;
-	local list = { { id = "range_melee", anyClass = true, melee = true, group = "Range", name = "Melee range (every class)",
-		shape = "circle", size = TL.MELEE_YD, range = true,
-		text = "Your melee reach round you: 10 yd, as far as every melee strike reaches. Set your own radius if something stretches it." },
-		{ id = "range_all", anyClass = true, group = "Range", name = "Range ring (every class)",
-		shape = "circle", size = 30, range = true, text = "A plain ring round you at the radius you set, whatever class you play." } };
+	local list = {};
+	for i = 1, getn(TL.RANGE_CLASSES) do
+		local c = TL.RANGE_CLASSES[i];
+		table.insert(list, { id = "melee_" .. string.lower(c), class = c, melee = true, group = "Range", name = "Melee range",
+			shape = "circle", size = TL.MELEE_YD, range = true,
+			text = "Your melee reach round you while you play this class: 10 yd, as far as every melee strike reaches. Set your own radius if something stretches it." });
+	end
+	table.insert(list, { id = "range_all", anyClass = true, group = "Range", name = "Range ring (every class)",
+		shape = "circle", size = 30, range = true, text = "A plain ring round you at the radius you set, whatever class you play." });
 	for i = 1, getn(TL.RANGE_CLASSES) do
 		local c = TL.RANGE_CLASSES[i];
 		table.insert(list, { id = "range_" .. string.lower(c), class = c, group = "Range", name = "Range ring",
@@ -189,6 +194,23 @@ function TL.Load(db)
 	end
 	if t.areaStat == nil then
 		t.areaStat = true;
+	end
+	-- the 1.23 test build's one melee ring for every class: its radius and look go to each class's
+	-- own melee ring, each off (turned on class by class)
+	if type(t.t.range_melee) == "table" then
+		for i = 1, getn(TL.RANGE_CLASSES) do
+			local id = "melee_" .. string.lower(TL.RANGE_CLASSES[i]);
+			if type(t.t[id]) ~= "table" then
+				local own = {};
+				for k, v in pairs(t.t.range_melee) do
+					if k ~= "enabled" then
+						own[k] = type(v) == "table" and { v[1], v[2], v[3], v[4] } or v;
+					end
+				end
+				t.t[id] = own;
+			end
+		end
+		t.t.range_melee = nil;
 	end
 	t.hidden = t.hidden and true or false;
 	-- 1.12: every telegraph starts as a plain ring or cone; drop what 1.11 saved of the old look
