@@ -5,9 +5,8 @@
 -- What the game tells an addon:
 --   * AZSVAULT (AZS_VAULT, AzerothSurvivors' Vault.lua): st ("enter" while stepping in, "open" while
 --     the treasury stands), left, secs, got (goblins caught), of (how many it had).
---   * AZS_WorldUnits(0): every creature the client knows near you, with its place (and its name and
---     entry where the client gives them). In the treasury the horde is held in the rift, so the
---     creatures there are its treasure goblins and their bodyguards.
+--   * AZS_WorldUnits(0): every creature the client knows near you, with its place and guid (its
+--     creature entry), heroes' pets and summons and creature-like objects among them.
 -- The server's [vault] settings (0.8.15): 24 goblins (6 more for each other hero), 8 bodyguards,
 -- then 2 packs of 12 more (2 more for each other hero), one every 6 seconds; 48 alone.
 --
@@ -67,6 +66,9 @@ local function Read()
 		cur.of = tonumber(v.of) or cur.of;
 	else
 		cur = nil;
+		if rk and GB.WatchOutside then
+			GB.WatchOutside();
+		end
 	end
 end
 GB.Read = Read;
@@ -85,8 +87,82 @@ function GB.Left(seen)
 end
 
 -- ─── the goblins ──────────────────────────────────────────────────────────────────────────────
+--
+-- The game's list of creatures near you holds the heroes' pets and summons and creature-like
+-- objects too, and (on this client) no names. So a goblin is told by its creature entry:
+--   * only creatures count (a guid of type F130 or F150; pets, F140, and objects are left out),
+--   * a name, where the client gives one, settles it (Treasure Goblin or Goblin Bodyguard),
+--   * else the treasury's goblins come in crowds of one entry (24 at the start, 12 in each pack),
+--     so an entry seen GB.LEARN_AT or more at once in a treasury, and never outside one this
+--     session, is a treasure goblin's; learned entries are kept (LairWatchDB.goblinEntries).
+-- Until an entry is learned nothing is marked (a wrong mark is worse than a late one).
 
-local kinds = {}; -- a creature entry -> "goblin" or "guard", learned from a name
+GB.LEARN_AT = 10;   -- the bodyguards are 8: never this many of theirs
+local named = {};   -- a creature entry -> "goblin" or "guard", from a name
+local outside = {}; -- entries seen outside a treasury this session: not goblins
+local outsideN, outsideAt = 0, nil;
+GB.outside = outside;
+
+local function Known()
+	LairWatchDB = LairWatchDB or {};
+	if type(LairWatchDB.goblinEntries) ~= "table" then
+		LairWatchDB.goblinEntries = {};
+	end
+	return LairWatchDB.goblinEntries;
+end
+GB.Known = Known;
+
+-- A guid's type (its first 4 hex digits) and creature entry (the next 6), on this client's 64-bit
+-- 16-hex-digit guids (type, then 6 digits of entry, then 6 of its number); nil for anything else.
+local function GuidInfo(g)
+	local h = type(g) == "string" and string.match(g, "^0[xX](%x+)$");
+	if not h or string.len(h) ~= 16 then
+		return nil;
+	end
+	return string.upper(string.sub(h, 1, 4)), tonumber(string.sub(h, 5, 10), 16);
+end
+GB.GuidInfo = GuidInfo;
+
+-- One creature as the list gives it: its entry and height, and whether it's a creature at all.
+local function Look(u)
+	local typ, entry = GuidInfo(u.guid);
+	if typ and typ ~= "F130" and typ ~= "F150" then
+		return false; -- a pet, an object, a player
+	end
+	entry = tonumber(u.entry) or entry;
+	local h = tonumber(u.h);
+	local where = AZS_UnitWorldPosition;
+	if (not entry or not h) and u.guid and type(where) == "function" then
+		local _, _, _, uh, _, _, _, ue = where(u.guid);
+		entry, h = entry or tonumber(ue), h or tonumber(uh);
+	end
+	return true, entry, h;
+end
+
+-- Outside a treasury, every couple of seconds: which entries live in the world (the horde, the
+-- heroes' summons), so none of them is ever taken for a goblin.
+local function WatchOutside()
+	local now = GetTime();
+	if outsideAt and now - outsideAt < 2 and now >= outsideAt then
+		return;
+	end
+	outsideAt = now;
+	local units = type(AZS_WorldUnits) == "function" and AZS_WorldUnits(0);
+	if type(units) ~= "table" or outsideN > 4000 then
+		return;
+	end
+	for i = 1, table.getn(units) do
+		local u = units[i];
+		if type(u) == "table" and not u.player then
+			local ok, entry = Look(u);
+			if ok and entry and not outside[entry] then
+				outside[entry] = true;
+				outsideN = outsideN + 1;
+			end
+		end
+	end
+end
+GB.WatchOutside = WatchOutside;
 
 -- The goblins (and bodyguards) of the treasury standing: { x, y, z, h, kind, name, entry } each;
 -- nil when no treasury stands.
@@ -100,36 +176,44 @@ function GB.Units()
 	if type(units) ~= "table" then
 		return out;
 	end
-	local where = AZS_UnitWorldPosition;
+	local known = Known();
+	local crowd, all = {}, {};
 	for i = 1, table.getn(units) do
 		local u = units[i];
 		if type(u) == "table" and not u.player and u.alive ~= false then
 			local x, y, z = tonumber(u.x), tonumber(u.y), tonumber(u.z);
-			if x and y and z then
-				local entry, h = u.entry, u.h;
-				if (not entry or not h) and u.guid and type(where) == "function" then
-					local _, _, _, uh, _, _, _, ue = where(u.guid);
-					entry, h = entry or ue, h or uh;
-				end
+			local ok, entry, h = Look(u);
+			if ok and x and y and z then
 				local name = u.name;
-				local kind;
-				if name and GUARD[name] then
-					kind = "guard";
-				elseif name and GOBLIN[name] then
-					kind = "goblin";
-				elseif entry and kinds[entry] then
-					kind = kinds[entry];
-				end
+				local kind = (name and GUARD[name] and "guard") or (name and GOBLIN[name] and "goblin") or (entry and named[entry]);
 				if kind and entry and name then
-					kinds[entry] = kind;
+					named[entry] = kind;
+					if kind == "goblin" then
+						known[entry] = true;
+					end
 				end
-				-- in the treasury every creature not a bodyguard is a goblin (another kind of goblin
-				-- the game may send in its packs too)
-				table.insert(out, { x = x, y = y, z = z, h = tonumber(h), kind = kind or "goblin", name = name, entry = entry });
+				if entry then
+					crowd[entry] = (crowd[entry] or 0) + 1;
+				end
+				table.insert(all, { x = x, y = y, z = z, h = h, kind = kind, name = name, entry = entry });
 			end
 		end
 	end
-	return out;
+	-- a crowd of one entry only the treasury has: treasure goblins
+	for entry, n in pairs(crowd) do
+		if n >= GB.LEARN_AT and not outside[entry] and not named[entry] then
+			known[entry] = true;
+		end
+	end
+	for _, u in ipairs(all) do
+		if not u.kind and u.entry and known[u.entry] and not outside[u.entry] then
+			u.kind = "goblin";
+		end
+		if u.kind then
+			table.insert(out, u);
+		end
+	end
+	return out, all;
 end
 
 -- The nearest goblin to you and how many are left (for the movable timer and its arrow).
@@ -258,11 +342,11 @@ function GB.Status(print)
 	for i, t in ipairs(list) do
 		print(string.format("treasury %d: %d of %d goblins caught%s", i, t.got, t.of, t == cur and " (standing)" or ""));
 	end
-	local us = GB.Units();
+	local us, all = GB.Units();
 	if us then
 		local by = {};
-		for _, u in ipairs(us) do
-			local k = (u.name or "no name") .. " (" .. tostring(u.entry or "no entry") .. ", " .. u.kind .. ")";
+		for _, u in ipairs(all or us) do
+			local k = (u.name or "no name") .. " (" .. tostring(u.entry or "no entry") .. ", " .. (u.kind or "not marked") .. ")";
 			by[k] = (by[k] or 0) + 1;
 		end
 		for k, v in pairs(by) do
