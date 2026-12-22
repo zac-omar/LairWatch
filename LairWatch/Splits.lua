@@ -22,12 +22,14 @@ local BAR = "Interface\\TargetingFrame\\UI-StatusBar";
 local ROW_H = 15;
 local W = 230;            -- its width to begin with
 SP.WIDTH_LO, SP.WIDTH_HI = 160, 500;
-SP.PAD = 52;              -- its height past the lines: the title and heading above, the grip below
+SP.TOP, SP.BOTTOM = 38, 6; -- its height above the lines (title, heading) and below them
+SP.PAD = SP.TOP + SP.BOTTOM;
 SP.ROW_H = ROW_H;
 
 local function Width()
 	return max(SP.WIDTH_LO, min(SP.WIDTH_HI, floor(tonumber(Cfg().splitsWidth) or W)));
 end
+-- the most lines it shows (the mouse wheel scrolls the rest); it fits itself to fewer
 local function Rows()
 	return max(3, min(20, floor(tonumber(Cfg().splitsRows) or 8)));
 end
@@ -71,6 +73,11 @@ win.head = win:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall");
 win.head:SetFont(FONT, 10);
 win.head:SetJustifyH("LEFT");
 win.head:SetPoint("TOPLEFT", win, "TOPLEFT", 8, -24);
+-- the boss up, or the next one coming, at the heading's right end
+win.next = win:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall");
+win.next:SetFont(FONT, 10);
+win.next:SetJustifyH("RIGHT");
+win.next:SetPoint("TOPRIGHT", win, "TOPRIGHT", -8, -24);
 
 -- Restart: the quick restart (Reset.lua), the same as its key
 win.restart = CreateFrame("Button", nil, win);
@@ -174,11 +181,18 @@ function SP.Place()
 end
 
 -- A new size from its corner (edit mode, or the grip outside it): `w` by `h` in the window's own
--- units; the height in whole lines.
+-- units; the height sets the most lines it shows (it fits itself to fewer).
 function SP.Resize(w, h)
 	local cfg = Cfg();
 	cfg.splitsWidth = max(SP.WIDTH_LO, min(SP.WIDTH_HI, floor((tonumber(w) or W) + 0.5)));
-	cfg.splitsRows = max(3, min(20, floor(((tonumber(h) or 0) - SP.PAD) / ROW_H + 0.5)));
+	-- dragged above its last line: fewer lines (the rest scroll); dragged past the most it shows:
+	-- more; anywhere between (it's fitted to fewer lines than its most) the most stays as it was
+	local want = floor(((tonumber(h) or 0) - SP.PAD) / ROW_H + 0.5);
+	local rows = Rows();
+	local shown = max(1, min(rows, getn(SP.lines or {})));
+	if want < shown or want > rows then
+		cfg.splitsRows = max(3, min(20, want));
+	end
 	if cfg.splitsShow then
 		SP.Update();
 	end
@@ -216,6 +230,25 @@ win.grip:SetScript("OnLeave", function()
 	end
 end);
 
+-- The corner grip: while the mouse is over the window (it would cover the last line's time
+-- otherwise), or while it's dragged; never while it's locked.
+function SP.Grip()
+	local want = not Cfg().splitsLocked;
+	if want and type(MouseIsOver) == "function" then
+		want = MouseIsOver(win) or (LW.edit and LW.edit.Dragging and LW.edit.Dragging()) and true or false;
+	end
+	if want then
+		if not win.grip:IsShown() then
+			win.grip:Show();
+		end
+	elseif win.grip:IsShown() then
+		win.grip:Hide();
+	end
+end
+win:SetScript("OnUpdate", function()
+	SP.Grip();
+end);
+
 -- The window drawn from the record as it stands.
 function SP.Update()
 	local cfg = Cfg();
@@ -226,12 +259,21 @@ function SP.Update()
 	end
 	Look();
 	local r, live = ME.Run();
-	local head, lines = ME.Lines("splits", r, live);
+	local head, lines, nxt = ME.Lines("splits", r, live);
 	lines = lines or {};
-	SP.head, SP.lines = head, lines;
-	win.head:SetText(head);
+	SP.head, SP.lines, SP.next = head, lines, nxt;
 	local rows = Rows();
 	local width = Width();
+	win.next:SetText(nxt or "");
+	if nxt then
+		win.next:Show();
+	else
+		win.next:Hide();
+	end
+	-- the heading takes what's left of the line (cut short with "..." if need be)
+	local nw = nxt and (win.next:GetStringWidth() or 0) + 8 or 0;
+	win.head:SetWidth(max(40, width - 16 - nw));
+	win.head:SetText(head);
 	win:SetWidth(width);
 	win:SetScale(max(0.5, min(2, tonumber(cfg.splitsScale) or 1)));
 	SP.scroll = min(SP.scroll, max(0, getn(lines) - rows));
@@ -264,12 +306,10 @@ function SP.Update()
 		win.rows[i]:Hide();
 		win.rows[i].line = nil;
 	end
-	win:SetHeight(SP.PAD + rows * ROW_H);
-	if cfg.splitsLocked then
-		win.grip:Hide();
-	else
-		win.grip:Show();
-	end
+	-- fitted to its lines: no room left under the last one
+	local shown = max(1, min(rows, getn(lines) - SP.scroll));
+	win:SetHeight(SP.PAD + shown * ROW_H);
+	SP.Grip();
 	win:Show();
 end
 

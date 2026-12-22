@@ -394,23 +394,23 @@ local function SplitLines(r, live)
 			table.insert(todo, { name = p.name, right = Clock(p.t), frac = 0, color = COL.plain, tip = tip, pending = true });
 		end
 	end
-	-- now: a boss up, or the next one coming
+	-- now: the boss up, else the next one coming, by name only (shown beside the heading)
+	local nxt;
 	if live then
 		local now = LW.RunClock and LW.RunClock() or 0;
 		for _, b in ipairs(AZS_SCHEDULE or {}) do
 			if b.state == "up" then
-				table.insert(out, { name = tostring(b.name) .. " (up)", right = Clock(now - (tonumber(b.at) or now)), frac = 0, color = COL.boss, tip = {} });
+				nxt = "Up: " .. tostring(b.name);
+				break;
 			end
 		end
-		for _, b in ipairs(AZS_SCHEDULE or {}) do
-			local at = tonumber(b.at);
-			if b.state ~= "up" and b.state ~= "dead" and at and at > now then
-				local tip = {};
-				if pbAt[tostring(b.name)] then
-					table.insert(tip, string.format("Killed at %s in your best run", Clock(pbAt[tostring(b.name)])));
+		if not nxt then
+			for _, b in ipairs(AZS_SCHEDULE or {}) do
+				local at = tonumber(b.at);
+				if b.state ~= "up" and b.state ~= "dead" and at and at > now then
+					nxt = "Next: " .. tostring(b.name);
+					break;
 				end
-				table.insert(out, { name = "Next: " .. tostring(b.name), right = "in " .. Clock(at - now), frac = 0, color = COL.plain, tip = tip });
-				break;
 			end
 		end
 	end
@@ -429,7 +429,7 @@ local function SplitLines(r, live)
 	if r.newPB then
 		head = "New best run! " .. Clock(tonumber(r.endInfo and r.endInfo.t) or r.secs);
 	end
-	return head, out;
+	return head, out, nxt;
 end
 
 -- One tab's heading and lines.
