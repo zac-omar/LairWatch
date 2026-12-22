@@ -1,15 +1,17 @@
--- Lair Watch's meter window (1.28): the run's damage, the boss fights, healing and damage taken, and a
--- speedrun tab with the bosses' kill times against your best run, all from the damage log's record of
--- the run going on (Collect.lua), or the last run when none is.
+-- Lair Watch's meter window (1.28): the run's damage, the boss fights, healing and damage taken, all
+-- from the damage log's record of the run going on (Collect.lua), or the last run when none is. The
+-- splits (the bosses' kill times against your best run) are worked out here too, but shown in a window
+-- of their own since 1.28.09 (Splits.lua).
 --
 -- Kept small by default: one line per skill with its amount, its rate and its share; the rest (hits,
 -- crits, the best crit, average hit, overkill, casts and damage per cast, which of your pets or summons
--- dealt it) shows when you point at a line. Tabs: Damage, Bosses, Healing, Taken, Splits.
+-- dealt it) shows when you point at a line. Tabs: Damage, Bosses, Healing, Taken.
 --
 -- Splits: a boss's kill time is on the game's run clock (it stands still in the goblin treasury and
 -- while paused, as the game's own does). Your best run for an arena and difficulty is the victory that
 -- took the least time; its kill times are the splits you're timed against, and each boss's fastest kill
--- ever is kept as your best for that boss. Kept in LairWatchDB.dps.pb.
+-- ever is kept as your best for that boss. Kept in LairWatchDB.dps.pb. The splits are listed from the start of a run
+-- (1.28.07), each giving way to your kill time and its + or - as you kill that boss.
 
 LairWatch = LairWatch or {};
 local LW = LairWatch;
@@ -19,8 +21,8 @@ LW.meter = ME;
 local floor, max, min, abs = math.floor, math.max, math.min, math.abs;
 local getn = table.getn;
 
-local TABS = { "damage", "bosses", "healing", "taken", "splits" };
-local TAB_LABEL = { damage = "Damage", bosses = "Bosses", healing = "Healing", taken = "Taken", splits = "Splits" };
+local TABS = { "damage", "bosses", "healing", "taken" };
+local TAB_LABEL = { damage = "Damage", bosses = "Bosses", healing = "Healing", taken = "Taken" };
 ME.TABS = TABS;
 
 local function Cfg()
@@ -339,14 +341,28 @@ local function SplitLines(r, live)
 	if e and e.id and e.id == r.id then
 		against = e.prevSplits; -- this run is the best run: timed against the one it beat
 	end
+	-- your best run's kills, in order, each one matched to this run's by name (and which time it's
+	-- that boss: a boss met twice is matched first to first)
+	local plan, slot = {}, {};
 	if against then
 		for _, s in ipairs(against) do
 			pbAt[s.name] = pbAt[s.name] or s.t;
+			local key = s.name .. "#" .. tostring((slot[s.name] or 0) + 1);
+			slot[s.name] = (slot[s.name] or 0) + 1;
+			table.insert(plan, { name = s.name, t = s.t, key = key });
+			plan[key] = plan[getn(plan)];
 		end
 	end
 	local last;
+	local seen = {};
 	for _, k in ipairs(Kills(r, live)) do
-		local d = pbAt[k.name] and (k.t - pbAt[k.name]) or nil;
+		seen[k.name] = (seen[k.name] or 0) + 1;
+		local p = plan[k.name .. "#" .. tostring(seen[k.name])];
+		if p then
+			p.done = true;
+		end
+		local at = p and p.t;
+		local d = at and (k.t - at) or nil;
 		local best = e and e.best and e.best[k.name];
 		local gold = best and k.t <= best + 0.05;
 		local right = Clock(k.t);
@@ -355,14 +371,28 @@ local function SplitLines(r, live)
 			last = d;
 		end
 		local tip = {};
-		if pbAt[k.name] then
-			table.insert(tip, string.format("Your best run: %s", Clock(pbAt[k.name])));
+		if at then
+			table.insert(tip, string.format("Your best run: %s", Clock(at)));
 		end
 		if best then
 			table.insert(tip, string.format("Your fastest kill: %s", Clock(best)));
 		end
 		table.insert(out, { name = k.name, right = right, frac = 1,
 			color = gold and COL.gold or (d and (d <= 0 and COL.ahead or COL.behind)) or COL.plain, tip = tip });
+	end
+	-- the bosses still to kill: your best run's times, there from the start of the run, so you see
+	-- the pace to beat; each one gives way to this run's time (and its + or -) when you kill it.
+	-- (listed after the boss up now and the next one coming, below)
+	local todo = {};
+	for _, p in ipairs(plan) do
+		if not p.done then
+			local tip = { string.format("Killed at %s in your best run", Clock(p.t)) };
+			local best = e and e.best and e.best[p.name];
+			if best then
+				table.insert(tip, string.format("Your fastest kill: %s", Clock(best)));
+			end
+			table.insert(todo, { name = p.name, right = Clock(p.t), frac = 0, color = COL.plain, tip = tip, pending = true });
+		end
 	end
 	-- now: a boss up, or the next one coming
 	if live then
@@ -383,6 +413,9 @@ local function SplitLines(r, live)
 				break;
 			end
 		end
+	end
+	for _, l in ipairs(todo) do
+		table.insert(out, l);
 	end
 	local head;
 	if e and e.total then
@@ -422,7 +455,15 @@ end
 local FONT = "Fonts\\FRIZQT__.TTF";
 local BAR = "Interface\\TargetingFrame\\UI-StatusBar";
 local ROW_H = 15;
-local W = 270;
+local W = 270;          -- its width to begin with
+ME.WIDTH_LO, ME.WIDTH_HI = 220, 600; -- 220: the four tabs still fit
+ME.PAD = 52;            -- its height past the lines: the tabs and heading above, the grip below
+local function Width()
+	return max(ME.WIDTH_LO, min(ME.WIDTH_HI, floor(tonumber(Cfg().meterWidth) or W)));
+end
+local function Rows()
+	return max(3, min(20, floor(tonumber(Cfg().meterRows) or 8)));
+end
 
 local win = CreateFrame("Frame", "LairWatchMeter", UIParent);
 win:SetWidth(W);
@@ -516,7 +557,7 @@ local function Row(i)
 	if not row then
 		row = CreateFrame("Button", nil, win);
 		row:SetHeight(ROW_H - 1);
-		row:SetWidth(W - 14);
+		row:SetWidth(Width() - 14);
 		row:SetPoint("TOPLEFT", win, "TOPLEFT", 7, -38 - (i - 1) * ROW_H);
 		row.bar = row:CreateTexture(nil, "ARTWORK");
 		row.bar:SetTexture(BAR);
@@ -581,6 +622,49 @@ function ME.Place()
 	win:SetScale(max(0.5, min(2, tonumber(Cfg().meterScale) or 1)));
 end
 
+-- A new size from its corner (edit mode, or the grip outside it): `w` by `h` in the window's own
+-- units; the height in whole lines.
+function ME.Resize(w, h)
+	local cfg = Cfg();
+	cfg.meterWidth = max(ME.WIDTH_LO, min(ME.WIDTH_HI, floor((tonumber(w) or W) + 0.5)));
+	cfg.meterRows = max(3, min(20, floor(((tonumber(h) or 0) - ME.PAD) / ROW_H + 0.5)));
+	if cfg.meterShow then
+		ME.Update();
+	end
+end
+
+-- the grip in its corner: drag to resize (not while it's locked)
+win.grip = CreateFrame("Button", nil, win);
+win.grip:SetWidth(14);
+win.grip:SetHeight(14);
+win.grip:SetPoint("BOTTOMRIGHT", win, "BOTTOMRIGHT", -2, 2);
+win.grip:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up");
+win.grip:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down");
+win.grip:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight");
+win.grip:EnableMouse(true);
+win.grip:SetScript("OnMouseDown", function(_, button)
+	if (button == nil or button == "LeftButton") and not Cfg().meterLocked and LW.edit then
+		LW.edit.BeginResize("meter");
+	end
+end);
+win.grip:SetScript("OnMouseUp", function()
+	if LW.edit then
+		LW.edit.EndDrag();
+	end
+end);
+win.grip:SetScript("OnEnter", function(self)
+	if GameTooltip then
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT");
+		GameTooltip:AddLine("Drag to resize", 1, 1, 1);
+		GameTooltip:Show();
+	end
+end);
+win.grip:SetScript("OnLeave", function()
+	if GameTooltip then
+		GameTooltip:Hide();
+	end
+end);
+
 -- The window drawn from the record as it stands.
 function ME.Update()
 	local cfg = Cfg();
@@ -604,10 +688,14 @@ function ME.Update()
 			b.text:SetTextColor(0.6, 0.6, 0.6);
 		end
 	end
-	local rows = max(3, min(20, floor(tonumber(cfg.meterRows) or 8)));
+	local rows = Rows();
+	local width = Width();
+	win:SetWidth(width);
+	win:SetScale(max(0.5, min(2, tonumber(cfg.meterScale) or 1)));
 	ME.scroll = min(ME.scroll, max(0, getn(lines) - rows));
 	for i = 1, rows do
 		local row = Row(i);
+		row:SetWidth(width - 14);
 		local line = lines[i + ME.scroll];
 		if line then
 			row.line = line;
@@ -615,7 +703,7 @@ function ME.Update()
 			row.right:SetText(line.right);
 			local c = line.color or COL.plain;
 			row.bar:SetVertexColor(c[1], c[2], c[3], 0.85);
-			row.bar:SetWidth(max(1, (W - 14) * max(0, min(1, line.frac or 0))));
+			row.bar:SetWidth(max(1, (Width() - 14) * max(0, min(1, line.frac or 0))));
 			if (line.frac or 0) > 0 then
 				row.bar:Show();
 			else
@@ -633,7 +721,12 @@ function ME.Update()
 		win.rows[i]:Hide();
 		win.rows[i].line = nil;
 	end
-	win:SetHeight(44 + rows * ROW_H);
+	win:SetHeight(ME.PAD + rows * ROW_H);
+	if cfg.meterLocked then
+		win.grip:Hide();
+	else
+		win.grip:Show();
+	end
 	win:Show();
 end
 
@@ -656,7 +749,13 @@ end);
 function ME.Slash(arg, print)
 	local cfg = Cfg();
 	arg = string.lower(arg or "");
-	if TAB_LABEL[arg] then
+	if arg == "splits" then
+		-- the splits have a window of their own now
+		if LW.splits then
+			LW.splits.Slash("", print);
+		end
+		return;
+	elseif TAB_LABEL[arg] then
 		cfg.meterShow, cfg.meterTab = true, arg;
 	elseif arg == "lock" or arg == "unlock" then
 		cfg.meterLocked = arg == "lock";
@@ -673,7 +772,7 @@ function ME.Slash(arg, print)
 	ME.Update();
 	if print then
 		print("meter " .. (cfg.meterShow and ("shown (" .. TAB_LABEL[cfg.meterTab or "damage"] .. ")") or "hidden")
-			.. (cfg.meterLocked and ", locked" or ", unlocked (drag it)") .. ". Tabs: damage, bosses, healing, taken, splits; lock, unlock.");
+			.. (cfg.meterLocked and ", locked" or ", unlocked (drag it)") .. ". Tabs: damage, bosses, healing, taken; lock, unlock. The splits: /lairs splits.");
 	end
 end
 

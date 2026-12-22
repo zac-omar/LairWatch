@@ -29,7 +29,7 @@ local sqrt, sin, cos, atan2, abs, min, max, floor, ceil = math.sqrt, math.sin, m
 	math.min, math.max, math.floor, math.ceil;
 local PI = math.pi;
 
-LW.VERSION = "1.28.04";
+LW.VERSION = "1.28.05";
 
 -- How far a new guardian's spot must be from the hero and from every lair held (tick_lairs' 50.0).
 local SPACING = 50;
@@ -145,13 +145,28 @@ local DEFAULTS = {
 	dpsJournal = true,      -- keep the game's own lines of each run too
 	dpsJournalRuns = 5,     -- for this many of the newest runs
 	dpsHits = true,         -- and every hit, with auras, casts and blows taken (the same newest runs)
-	-- the meter window (Meter.lua): damage, bosses, healing, damage taken, splits
+	-- the meter window (Meter.lua): damage, bosses, healing, damage taken
 	meterShow = true,       -- the window shown
 	meterTab = "damage",    -- the tab open
 	meterRows = 8,          -- lines shown (the mouse wheel scrolls the rest)
 	meterScale = 1,         -- its size
 	meterLocked = false,    -- can't be dragged
+	-- the "enemies cannot reach you" warning (Reach.lua): a countdown to the pull
+	reachTimer = true,      -- show it
+	reachSecs = 0,          -- your own time for the pull (0: the game's 3 s)
+	reachSize = 22,         -- its type size
 	meterBorder = true,     -- the border round it
+	meterWidth = 270,       -- its width (its corner resizes it)
+	editGrid = true,        -- edit mode: the grid shown
+	editSnap = true,        -- edit mode: boxes snap to the grid, the screen's middle and each other
+	editGridSize = 32,      -- edit mode: the grid's spacing
+	-- the splits window (Splits.lua): the bosses' kill times against your best run
+	splitsShow = true,      -- the window shown
+	splitsLocked = false,   -- can't be dragged
+	splitsBorder = true,    -- the border round it
+	splitsScale = 1,        -- its size
+	splitsWidth = 230,      -- its width (its corner resizes it)
+	splitsRows = 8,         -- lines shown (the mouse wheel scrolls the rest)
 	-- the treasury's goblins (Goblins.lua): a skull raid mark over each, or a ring under each
 	goblinMark = true,      -- mark them
 	goblinMarkHow = "skull", -- "skull" over each, "ring" under each, or "both"
@@ -2015,9 +2030,12 @@ local function Help()
 	Print("  spots [forget] — where lairs have come, per arena; lock / unlock the panel; alpha <0.1-1>; status — what it sees; reset — the default settings");
 	Print(string.format("  tele [on | off | status] — your skills' telegraphs %s; tele alone opens their window", OnOff(CFG.tele)));
 	Print("  sound [on | off | status] — your own sounds for skills; sound alone opens the Sounds page");
-	Print(string.format("  meter [damage | bosses | healing | taken | splits | reset] — the meter window %s; pb [clear] — your best runs", OnOff(CFG.meterShow)));
+	Print(string.format("  meter [damage | bosses | healing | taken | lock | unlock | reset] — the meter window %s", OnOff(CFG.meterShow)));
+	Print(string.format("  splits [lock | unlock | reset] — the splits window %s; pb [clear] — your best runs", OnOff(CFG.splitsShow)));
 	Print("  dps [probe | clear] — the damage log: this run so far, what the client lets it see, or forget every run");
 	Print("  again — restart the run (ends it as a loss and starts it over); a key for it is in Key Bindings > Lair Watch");
+	Print("  edit — edit mode: a grid, and a box over each frame to move it, resize the windows from their corner; Done or Esc leaves it");
+	Print("  pull — the out-of-reach countdown: the time it uses, and how long your pulls took");
 end
 
 local function LeashReport()
@@ -2244,9 +2262,21 @@ SlashCmdList["LAIRWATCH"] = function(msg)
 		if LW.reset then
 			LW.reset.Press(Print);
 		end
-	elseif cmd == "pb" or cmd == "splits" then
+	elseif cmd == "pb" then
 		if LW.meter then
 			LW.meter.PBSlash(arg, Print);
+		end
+	elseif cmd == "splits" or cmd == "split" then
+		if LW.splits then
+			LW.splits.Slash(arg, Print);
+		end
+	elseif cmd == "pull" then
+		if LW.reach then
+			LW.reach.Status(Print);
+		end
+	elseif cmd == "edit" then
+		if LW.edit then
+			LW.edit.Slash(arg, Print);
 		end
 	elseif cmd == "orbs" or cmd == "orb" then
 		if LW.orbs then
@@ -2382,6 +2412,16 @@ events:SetScript("OnEvent", function(_, event, arg1)
 		PlacePanel();
 		if LW.meter then
 			LW.meter.Place();
+		end
+		if LW.reach and LW.reach.Place then
+			LW.reach.Place();
+		end
+		-- the meter's old Splits tab: a window of its own since 1.28.09
+		if CFG.meterTab == "splits" then
+			CFG.meterTab = "damage";
+		end
+		if LW.splits then
+			LW.splits.Place();
 		end
 		Start();
 		if LW.OnSettingsLoaded then

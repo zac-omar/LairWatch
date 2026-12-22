@@ -1559,6 +1559,16 @@ local function ResetEverything()
 		c[1], c[2], c[3] = d[1], d[2], d[3];
 	end
 	db.panelPos, db.pointerPos, db.timerPos, db.portalPos, db.chestPos = nil, nil, nil, nil, nil;
+	db.meterPos, db.reachPos, db.splitsPos = nil, nil, nil;
+	if LW.meter then
+		LW.meter.Place();
+	end
+	if LW.splits then
+		LW.splits.Place();
+	end
+	if LW.reach and LW.reach.Place then
+		LW.reach.Place();
+	end
 	db.icons = nil;
 	if LW.chests then
 		LW.chests.Place();
@@ -1711,6 +1721,22 @@ local function BuildGeneral()
 	CCheck(g, "Telegraphs", "tele", "Rings and cones for your own skills, sets and jewelry");
 	CCheck(g, "Minimap button", "minimap", "Left-click opens this window, right-click turns it all off");
 
+	-- moving and resizing the frames (Edit.lua)
+	Section(g, "Edit mode");
+	Text(g, "", nil, function()
+		return "A grid over the screen and a box over each of Lair Watch's frames: drag a box to move it, drag a window's corner"
+			.. " to resize it. Boxes snap to the grid, the screen's middle and each other (hold Shift not to). Done or Esc leaves it."
+			.. " /lairs edit, or a key in Key Bindings > Lair Watch, does the same.";
+	end, 44, true);
+	Actions(g, "Move frames", nil, { { "Open edit mode", function()
+		if LW.edit then
+			LW.edit.Start();
+		end
+	end } });
+	CCheck(g, "Grid", "editGrid", "The grid over the screen in edit mode");
+	CCheck(g, "Snap", "editSnap", "Boxes snap to the grid's lines, the screen's middle and edges, and each other");
+	CStep(g, "Grid size", "editGridSize", 8, 16, 128, function(v) return string.format("%d", v); end);
+
 	-- the buttons that flip the game's own settings (Toggles.lua)
 	Section(g, "Minimap toggles");
 	local function MmOn() return Cfg().mmButtons; end
@@ -1766,14 +1792,37 @@ local function BuildGeneral()
 		end
 	end } });
 
+	-- the "enemies cannot reach you" warning (Reach.lua)
+	Section(g, "Out of reach");
+	Text(g, "", nil, function()
+		return "When the game warns that the enemies can't reach you, a countdown to when it pulls you back (or down)."
+			.. " The game pulls you 3 seconds of play after the warning (a pause holds it), so it counts down from 3."
+			.. " /lairs pull tells how long your pulls took.";
+	end, 44, true);
+	CCheck(g, "Countdown", "reachTimer", "A countdown to the pull while the warning stands");
+	local function RT() return Cfg().reachTimer; end
+	CStep(g, "Pull after", "reachSecs", 0.5, 0, 30, function(v) return v <= 0 and "the game's 3 s" or string.format("%g s", v); end, RT);
+	CStep(g, "Type size", "reachSize", 1, 12, 48, function(v) return string.format("%d", v); end, RT);
+
 	-- the meter window (Meter.lua)
 	Section(g, "Damage meter");
-	CCheck(g, "Meter window", "meterShow", "Damage, boss fights, healing, damage taken and boss splits against your best run, from the damage log (/lairs meter)", DL);
+	CCheck(g, "Meter window", "meterShow", "Damage, boss fights, healing and damage taken, from the damage log (/lairs meter)", DL);
 	local function MW() return Cfg().dpsCollect and Cfg().meterShow; end
 	CCheck(g, "Lock it", "meterLocked", "Can't be dragged (/lairs meter lock, /lairs meter unlock)", MW);
 	CCheck(g, "Border", "meterBorder", "The border round the window", MW);
-	CChoice(g, "Opens on", "meterTab", { { "damage", "Damage", 60 }, { "bosses", "Bosses", 55 }, { "splits", "Splits", 50 } }, MW);
+	CChoice(g, "Opens on", "meterTab", { { "damage", "Damage", 60 }, { "bosses", "Bosses", 55 }, { "healing", "Healing", 55 }, { "taken", "Taken", 50 } }, MW);
 	CStep(g, "Lines", "meterRows", 1, 3, 20, function(v) return string.format("%d", v); end, MW);
+	CStep(g, "Width", "meterWidth", 10, 220, 600, function(v) return string.format("%d", v); end, MW);
+
+	-- the splits window (Splits.lua)
+	Section(g, "Splits window");
+	CCheck(g, "Splits window", "splitsShow", "Each boss's kill time against your best run, there from the start of the run (/lairs splits)", DL);
+	local function SW() return Cfg().dpsCollect and Cfg().splitsShow; end
+	CCheck(g, "Lock it", "splitsLocked", "Can't be dragged (/lairs splits lock, /lairs splits unlock)", SW);
+	CCheck(g, "Border", "splitsBorder", "The border round the window", SW);
+	CStep(g, "Lines", "splitsRows", 1, 3, 20, function(v) return string.format("%d", v); end, SW);
+	CStep(g, "Width", "splitsWidth", 10, 160, 500, function(v) return string.format("%d", v); end, SW);
+	CStep(g, "Size", "splitsScale", 0.05, 0.5, 2, function(v) return string.format("%d%%", floor(v * 100 + 0.5)); end, SW);
 	CStep(g, "Size", "meterScale", 0.05, 0.5, 2, function(v) return string.format("%d%%", floor(v * 100 + 0.5)); end, MW);
 
 	-- the outline round the mouse cursor (Cursor.lua)
@@ -1827,6 +1876,7 @@ local function BuildGeneral()
 	Text(g, "/lairs perf", nil, function() return "what the drawing has cost since you last asked"; end);
 	Text(g, "/lairs test", nil, function() return "made-up lairs round you, anywhere"; end);
 	Text(g, "/lairs cursor", nil, function() return "tries swapping the cursor a few ways, to see which works"; end);
+	Text(g, "/lairs edit", nil, function() return "edit mode: move and resize Lair Watch's frames"; end);
 	Text(g, "/lairs help", nil, function() return "every command"; end);
 	Scrolls(g, -(H - TOP - 10 - 10), 6);
 	table.insert(g.refreshers, function() Layout(g); end);

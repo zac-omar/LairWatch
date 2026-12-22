@@ -2,4 +2,7 @@
 	<Binding name="LAIRWATCH_RESET" header="LAIRWATCH">
 		LairWatch_QuickReset();
 	</Binding>
+	<Binding name="LAIRWATCH_EDIT">
+		LairWatch_EditMode();
+	</Binding>
 </Bindings>
