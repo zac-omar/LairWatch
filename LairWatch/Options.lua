@@ -1746,6 +1746,31 @@ local function BuildGeneral()
 		return "What the drawing takes each frame. /lairs perf prints it over a stretch of play.";
 	end, 30, true);
 
+	-- the damage log (Collect.lua)
+	Section(g, "Damage log");
+	Text(g, "", nil, function()
+		return "Every run's damage, healing, skills, hits, bosses, targets, build and the game's own lines, kept in LairWatch's"
+			.. " saved file. After a /reload or logging out, load WTF\\Account\\(your account)\\SavedVariables\\LairWatch.lua"
+			.. " into the LairWatch damage log page. /lairs dps shows what this run has so far.";
+	end, 44, true);
+	CCheck(g, "Record runs", "dpsCollect", "Keep each run in the saved file for the damage log page");
+	local function DL() return Cfg().dpsCollect; end
+	CStep(g, "Runs kept", "dpsRuns", 5, 5, 200, function(v) return string.format("%d", v); end, DL);
+	CCheck(g, "Game's own lines", "dpsJournal", "Keep the game's lines of each run too, word for word, for anything not worked out yet", DL);
+	CCheck(g, "Every hit", "dpsHits", "Keep every hit too, with buffs, debuffs, casts and blows taken, for the page's filters", DL);
+	CStep(g, "For the newest", "dpsJournalRuns", 1, 1, 20, function(v) return string.format(v == 1 and "%d run" or "%d runs", v); end,
+		function() return Cfg().dpsCollect and (Cfg().dpsJournal or Cfg().dpsHits); end);
+	CCheck(g, "Meter window", "meterShow", "Damage, boss fights, healing, damage taken and boss splits against your best run, from the damage log (/lairs meter)", DL);
+	local function MW() return Cfg().dpsCollect and Cfg().meterShow; end
+	CChoice(g, "Opens on", "meterTab", { { "damage", "Damage", 60 }, { "bosses", "Bosses", 55 }, { "splits", "Splits", 50 } }, MW);
+	CStep(g, "Lines", "meterRows", 1, 3, 20, function(v) return string.format("%d", v); end, MW);
+	CStep(g, "Size", "meterScale", 0.05, 0.5, 2, function(v) return string.format("%d%%", floor(v * 100 + 0.5)); end, MW);
+	Actions(g, "Clear", DL, { { "Forget every recorded run", function()
+		if LW.collect then
+			LW.collect.Clear();
+		end
+	end } });
+
 	-- the outline round the mouse cursor (Cursor.lua)
 	Section(g, "Cursor");
 	Text(g, "", nil, function()
@@ -2092,6 +2117,22 @@ local function BuildGuardians()
 	CCheck(g, "Bodyguards too", "goblinGuards", "A cross over each goblin bodyguard", GM);
 	CCheck(g, "In the timer", "goblinArrow", "The movable timer (and arrow) points at the nearest goblin, with how many are left");
 	CColor(g, "Colour", "goblin");
+
+	-- the rift orbs (Orbs.lua)
+	Section(g, "Rift orbs");
+	Text(g, "", nil, function()
+		return "The purple orbs elites and guardians drop, which fill the rift bar: a raid icon over each, a ring under each,"
+			.. " or both. /lairs orbs tells what it has learned.";
+	end, 30, true);
+	CCheck(g, "Icon over each", "orbIcon", "A raid icon over every rift orb on the ground");
+	local function OI() return Cfg().orbIcon; end
+	CStep(g, "Which icon", "orbIconWhich", 1, 1, 8, function(v) return LW.orbs and LW.orbs.ICONS[v] or tostring(v); end, OI);
+	CStep(g, "Icon size", "orbIconSize", 2, 12, 64, function(v) return string.format("%d", v); end, OI);
+	CStep(g, "Icon opacity", "orbIconAlpha", 0.05, 0.1, 1, Pct, OI);
+	CCheck(g, "Ring under each", "orbRing", "A ring on the ground under every rift orb");
+	local function OR() return Cfg().orbRing; end
+	CStep(g, "Ring size", "orbRingYd", 0.5, 0.5, 6, Yd, OR);
+	CColor(g, "Ring colour", "orb");
 	CColor(g, "Bodyguards", "goblinGuard");
 
 	-- teleport portals (Portals.lua)

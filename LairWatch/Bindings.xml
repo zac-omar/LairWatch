@@ -1,0 +1,5 @@
+<Bindings>
+	<Binding name="LAIRWATCH_RESET" header="LAIRWATCH">
+		LairWatch_QuickReset();
+	</Binding>
+</Bindings>

@@ -29,7 +29,7 @@ local sqrt, sin, cos, atan2, abs, min, max, floor, ceil = math.sqrt, math.sin, m
 	math.min, math.max, math.floor, math.ceil;
 local PI = math.pi;
 
-LW.VERSION = "1.26.01";
+LW.VERSION = "1.28.03";
 
 -- How far a new guardian's spot must be from the hero and from every lair held (tick_lairs' 50.0).
 local SPACING = 50;
@@ -139,6 +139,17 @@ local DEFAULTS = {
 	teleRingFill = 0.25,    -- its fill, draining to the move (0: no fill)
 	teleRingText = true,    -- the time over it
 	teleTimer = true,       -- in the movable timer (and arrow) when no goblin portal stands
+	-- the damage log (Collect.lua): every run recorded in the saved file, for the damage log page
+	dpsCollect = true,      -- record runs
+	dpsRuns = 50,           -- runs kept (the oldest go)
+	dpsJournal = true,      -- keep the game's own lines of each run too
+	dpsJournalRuns = 5,     -- for this many of the newest runs
+	dpsHits = true,         -- and every hit, with auras, casts and blows taken (the same newest runs)
+	-- the meter window (Meter.lua): damage, bosses, healing, damage taken, splits
+	meterShow = true,       -- the window shown
+	meterTab = "damage",    -- the tab open
+	meterRows = 8,          -- lines shown (the mouse wheel scrolls the rest)
+	meterScale = 1,         -- its size
 	-- the treasury's goblins (Goblins.lua): a skull raid mark over each, or a ring under each
 	goblinMark = true,      -- mark them
 	goblinMarkHow = "skull", -- "skull" over each, "ring" under each, or "both"
@@ -148,6 +159,13 @@ local DEFAULTS = {
 	goblinMarkLeft = 0,     -- only once this many or fewer are left (0: always)
 	goblinGuards = false,   -- the bodyguards too (a cross)
 	goblinArrow = true,     -- the movable timer (and arrow) points at the nearest goblin in the treasury
+	-- the rift orbs elites and guardians drop (Orbs.lua): a raid icon over each, a ring under each
+	orbIcon = true,         -- the icon
+	orbIconWhich = 3,       -- which raid icon (1 star, 2 circle, 3 diamond, 4 triangle, 5 moon, 6 square, 7 cross, 8 skull)
+	orbIconSize = 22,
+	orbIconAlpha = 1,
+	orbRing = false,        -- the ring
+	orbRingYd = 1,          -- its radius
 	-- the chests (Chests.lua): a ring on each, the cursed chest's time left, and a movable timer
 	-- for each kind with an optional arrow to the nearest
 	chestCacheRing = true,   -- a ring round each cache (its price over it)
@@ -243,6 +261,7 @@ local COLOR_DEFAULTS = {
 	teleport = { 0.45, 0.75, 1 }, -- a teleport portal: its ring, row and timer
 	goblin = { 1, 0.82, 0.2 },    -- the treasury's goblins: their rings, the caught row, the timer
 	goblinGuard = { 0.85, 0.3, 0.25 }, -- their bodyguards' rings
+	orb = { 0.7, 0.4, 1 },        -- the rift orbs' rings
 	rift = { 0.65, 0.55, 1 },     -- the rift's row in the timers box
 	bar = { 1, 0.85, 0.45 },      -- the timers box's bars
 	chestCache = { 0.95, 0.75, 0.45 }, -- a cache: its ring, row and arrow
@@ -1582,6 +1601,10 @@ local function DrawFrame()
 	if LW.goblins then
 		LW.goblins.Frame();
 	end
+	-- the rift orbs: an icon over each, a ring under each (Orbs.lua)
+	if LW.orbs then
+		LW.orbs.Frame();
+	end
 	D.Finish();
 end
 LW.DrawFrame = DrawFrame;
@@ -1990,6 +2013,9 @@ local function Help()
 	Print("  spots [forget] — where lairs have come, per arena; lock / unlock the panel; alpha <0.1-1>; status — what it sees; reset — the default settings");
 	Print(string.format("  tele [on | off | status] — your skills' telegraphs %s; tele alone opens their window", OnOff(CFG.tele)));
 	Print("  sound [on | off | status] — your own sounds for skills; sound alone opens the Sounds page");
+	Print(string.format("  meter [damage | bosses | healing | taken | splits | reset] — the meter window %s; pb [clear] — your best runs", OnOff(CFG.meterShow)));
+	Print("  dps [probe | clear] — the damage log: this run so far, what the client lets it see, or forget every run");
+	Print("  again — restart the run (ends it as a loss and starts it over); a key for it is in Key Bindings > Lair Watch");
 end
 
 local function LeashReport()
@@ -2197,6 +2223,33 @@ SlashCmdList["LAIRWATCH"] = function(msg)
 		elseif LW.OpenTelegraphs then
 			LW.OpenTelegraphs();
 		end
+	elseif cmd == "dps" or cmd == "log" then
+		if LW.collect then
+			if arg == "clear" then
+				LW.collect.Clear();
+				Print("damage log cleared.");
+			elseif arg == "probe" then
+				LW.collect.Probe(Print);
+			else
+				LW.collect.Status(Print);
+			end
+		end
+	elseif cmd == "meter" then
+		if LW.meter then
+			LW.meter.Slash(arg, Print);
+		end
+	elseif cmd == "again" or cmd == "restart" then
+		if LW.reset then
+			LW.reset.Press(Print);
+		end
+	elseif cmd == "pb" or cmd == "splits" then
+		if LW.meter then
+			LW.meter.PBSlash(arg, Print);
+		end
+	elseif cmd == "orbs" or cmd == "orb" then
+		if LW.orbs then
+			LW.orbs.Status(Print);
+		end
 	elseif cmd == "goblins" or cmd == "goblin" then
 		if LW.goblins then
 			LW.goblins.Status(Print);
@@ -2325,6 +2378,9 @@ events:SetScript("OnEvent", function(_, event, arg1)
 			LW.tele.Load(DB);
 		end
 		PlacePanel();
+		if LW.meter then
+			LW.meter.Place();
+		end
 		Start();
 		if LW.OnSettingsLoaded then
 			LW.OnSettingsLoaded();

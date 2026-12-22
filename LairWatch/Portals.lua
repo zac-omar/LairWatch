@@ -557,8 +557,17 @@ function PR.Passage()
 	if not passage then
 		return nil;
 	end
-	local left = max(0, passage.left - (GetTime() - passage.at));
-	if left <= 0 and GetTime() - passage.at > passage.left + 6 then
+	-- its seconds run only while the game plays (a pause or a card to choose holds them)
+	local now = GetTime();
+	local ph = AZS_RUN and AZS_RUN.ph;
+	passage.last = passage.last or passage.at;
+	if not ph or ph == "playing" then
+		passage.spent = (passage.spent or 0) + max(0, now - passage.last);
+	end
+	passage.last = now;
+	local spent = passage.spent or 0;
+	local left = max(0, passage.left - spent);
+	if left <= 0 and spent > passage.left + 6 then
 		passage = nil; -- no "arrive" came: the line was lost
 		return nil;
 	end

@@ -1,0 +1,688 @@
+-- Lair Watch's meter window (1.28): the run's damage, the boss fights, healing and damage taken, and a
+-- speedrun tab with the bosses' kill times against your best run, all from the damage log's record of
+-- the run going on (Collect.lua), or the last run when none is.
+--
+-- Kept small by default: one line per skill with its amount, its rate and its share; the rest (hits,
+-- crits, the best crit, average hit, overkill, casts and damage per cast, which of your pets or summons
+-- dealt it) shows when you point at a line. Tabs: Damage, Bosses, Healing, Taken, Splits.
+--
+-- Splits: a boss's kill time is on the game's run clock (it stands still in the goblin treasury and
+-- while paused, as the game's own does). Your best run for an arena and difficulty is the victory that
+-- took the least time; its kill times are the splits you're timed against, and each boss's fastest kill
+-- ever is kept as your best for that boss. Kept in LairWatchDB.dps.pb.
+
+LairWatch = LairWatch or {};
+local LW = LairWatch;
+local ME = {};
+LW.meter = ME;
+
+local floor, max, min, abs = math.floor, math.max, math.min, math.abs;
+local getn = table.getn;
+
+local TABS = { "damage", "bosses", "healing", "taken", "splits" };
+local TAB_LABEL = { damage = "Damage", bosses = "Bosses", healing = "Healing", taken = "Taken", splits = "Splits" };
+ME.TABS = TABS;
+
+local function Cfg()
+	return LW.Settings and LW.Settings() or {};
+end
+
+-- ─── numbers ──────────────────────────────────────────────────────────────────────────────────
+
+local function Num(n)
+	n = tonumber(n) or 0;
+	local a = abs(n);
+	if a >= 1e9 then
+		return string.format("%.2fB", n / 1e9);
+	elseif a >= 1e6 then
+		return string.format("%.2fM", n / 1e6);
+	elseif a >= 1e4 then
+		return string.format("%.1fK", n / 1e3);
+	end
+	return string.format("%d", floor(n + 0.5));
+end
+ME.Num = Num;
+
+local function Clock(t)
+	t = tonumber(t) or 0;
+	local neg = t < 0;
+	t = floor(abs(t) + 0.5);
+	return (neg and "-" or "") .. string.format("%d:%02d", floor(t / 60), t % 60);
+end
+ME.Clock = Clock;
+
+local function Pct(a, b)
+	if not b or b <= 0 then
+		return "0%";
+	end
+	return string.format("%.0f%%", 100 * (a or 0) / b);
+end
+
+-- ─── which run ────────────────────────────────────────────────────────────────────────────────
+
+-- The run going on, or the newest run kept.
+function ME.Run()
+	local cur = LW.collect and LW.collect.current and LW.collect.current();
+	if cur then
+		return cur, true;
+	end
+	local d = LairWatchDB and LairWatchDB.dps;
+	local runs = d and d.runs;
+	if type(runs) == "table" and getn(runs) > 0 then
+		return runs[getn(runs)], false;
+	end
+	return nil, false;
+end
+
+local function Secs(r)
+	return max(1, tonumber(r.secs) or 0);
+end
+
+-- Casts of a skill: the client's own event for your spells, the combat log's for a pet's.
+local function Casts(r, name)
+	local u = r.ucasts and r.ucasts["player|" .. tostring(name)];
+	if u then
+		return u.n;
+	end
+	local by = r.probe and r.probe.by;
+	if by then
+		local n = 0;
+		for k, e in pairs(by) do
+			local kind, _, spell = string.match(k, "^(%a+)|(.-)|(.-)|");
+			if kind == "cast" and spell == name then
+				n = n + (e.n or 0);
+			end
+		end
+		if n > 0 then
+			return n;
+		end
+	end
+	return nil;
+end
+ME.Casts = Casts;
+
+local function BestCrit(r, name)
+	for _, c in ipairs(r.bestCrits or {}) do
+		if c.name == name then
+			return tonumber(c.best);
+		end
+	end
+	return nil;
+end
+
+-- ─── the tabs' lines ──────────────────────────────────────────────────────────────────────────
+-- Each line: { name, right (text), frac (bar, 0 to 1), color = { r, g, b }, tip = { lines } }.
+
+local COL = {
+	you = { 0.58, 0.51, 0.79 }, pet = { 0.40, 0.70, 0.40 }, boss = { 0.75, 0.30, 0.30 }, heal = { 0.30, 0.80, 0.50 },
+	taken = { 0.80, 0.45, 0.25 }, ahead = { 0.25, 0.85, 0.35 }, behind = { 0.90, 0.30, 0.25 }, gold = { 1, 0.82, 0.2 },
+	plain = { 0.55, 0.55, 0.55 },
+};
+ME.COL = COL;
+
+local function DamageLines(r)
+	local out, total = {}, tonumber(r.dmg) or 0;
+	local list = {};
+	for _, s in ipairs(r.skills or {}) do
+		if (tonumber(s.dmg) or 0) > 0 then
+			table.insert(list, s);
+		end
+	end
+	table.sort(list, function(a, b) return (a.dmg or 0) > (b.dmg or 0); end);
+	if total <= 0 then
+		for _, s in ipairs(list) do
+			total = total + (s.dmg or 0);
+		end
+	end
+	local top = list[1] and list[1].dmg or 1;
+	local secs = Secs(r);
+	for _, s in ipairs(list) do
+		local hits = tonumber(s.hits) or 0;
+		local tip = {};
+		local pet = hits == 0 and (s.skipped or 0) == 0;
+		if hits > 0 then
+			table.insert(tip, string.format("Hits seen: %d, crits %s", hits, Pct(s.crits, hits)));
+			table.insert(tip, string.format("Average hit: %s, biggest %s", Num((s.seen or 0) / hits), Num(s.max)));
+			if (s.crits or 0) > 0 then
+				table.insert(tip, string.format("Average crit: %s", Num((s.critDmg or 0) / s.crits)));
+			end
+			if (s.over or 0) > 0 then
+				table.insert(tip, string.format("Overkill: %s (%s of what it dealt)", Num(s.over), Pct(s.over, (s.seen or 0) + s.over)));
+			end
+		end
+		local best = BestCrit(r, s.name);
+		if best then
+			table.insert(tip, string.format("Best crit this run: %s", Num(best)));
+		end
+		local casts = Casts(r, s.name);
+		if casts and casts > 0 then
+			table.insert(tip, string.format("Casts: %d, %s a cast", casts, Num((s.dmg or 0) / casts)));
+		end
+		if type(s.srcs) == "table" then
+			local parts = {};
+			for who, amt in pairs(s.srcs) do
+				table.insert(parts, string.format("%s %s", who, Pct(amt, s.seen or 0)));
+			end
+			if getn(parts) > 1 then
+				table.sort(parts);
+				table.insert(tip, "From: " .. table.concat(parts, ", "));
+			end
+		end
+		if (s.skipped or 0) > 0 then
+			table.insert(tip, string.format("%d smaller hits came summed by the game", s.skipped));
+		end
+		if pet then
+			table.insert(tip, "A pet or summon: its hits show under its own skills");
+		end
+		table.insert(out, { name = s.name, right = string.format("%s  %s  %s", Num(s.dmg), Num(s.dmg / secs), Pct(s.dmg, total)),
+			frac = (s.dmg or 0) / max(1, top), color = pet and COL.pet or COL.you, tip = tip });
+	end
+	return string.format("Damage %s · %s a second", Num(total), Num(total / secs)), out;
+end
+
+local function BossLines(r)
+	local out = {};
+	local top = 1;
+	for _, b in ipairs(r.bosses or {}) do
+		top = max(top, b.dmg or 0);
+	end
+	for _, b in ipairs(r.bosses or {}) do
+		local secs = max(1, tonumber(b.secs) or 0);
+		local tip = { string.format("Up at %s, fight %s", Clock(b.at), Clock(b.secs)) };
+		local list = {};
+		for _, s in ipairs(b.skills or {}) do
+			table.insert(list, s);
+		end
+		table.sort(list, function(x, y) return (x.dmg or 0) > (y.dmg or 0); end);
+		for i = 1, min(6, getn(list)) do
+			table.insert(tip, string.format("%s: %s (%s)", tostring(list[i].name), Num(list[i].dmg), Pct(list[i].dmg, b.dmg)));
+		end
+		table.insert(out, { name = tostring(b.name), right = string.format("%s  %s  %s", Num(b.dmg), Num((b.dmg or 0) / secs), Clock(b.secs)),
+			frac = (b.dmg or 0) / top, color = COL.boss, tip = tip });
+	end
+	return string.format("Boss fights: %d", getn(r.bosses or {})), out;
+end
+
+local function HealLines(r)
+	local out, total, over = {}, 0, 0;
+	local list = {};
+	for _, h in ipairs(r.heals or {}) do
+		if (tonumber(h.amt) or 0) > 0 then
+			table.insert(list, h);
+			total, over = total + h.amt, over + (h.over or 0);
+		end
+	end
+	table.sort(list, function(a, b) return (a.amt or 0) > (b.amt or 0); end);
+	local top = list[1] and list[1].amt or 1;
+	local secs = Secs(r);
+	for _, h in ipairs(list) do
+		local tip = {};
+		local seen = (h.seen or 0);
+		if seen > 0 then
+			table.insert(tip, string.format("Healed %s, overhealed %s (%s of the heals seen)", Num(h.eff or seen), Num(h.over), Pct(h.over, seen)));
+		end
+		if (h.hits or 0) > 0 then
+			table.insert(tip, string.format("Heals seen: %d, biggest %s", h.hits, Num(h.max)));
+		end
+		table.insert(out, { name = h.name, right = string.format("%s  %s  %s", Num(h.amt), Num(h.amt / secs), Pct(h.amt, total)),
+			frac = h.amt / max(1, top), color = COL.heal, tip = tip });
+	end
+	return string.format("Healing %s · overhealing %s", Num(total), Num(over)), out;
+end
+
+local function TakenLines(r)
+	local out, total = {}, 0;
+	local rows = {};
+	if type(r.takenSrc) == "table" and getn(r.takenSrc) > 0 then
+		for _, t in ipairs(r.takenSrc) do
+			table.insert(rows, { name = (t.source and t.source ~= "") and t.source or "No attacker named (affixes)", dmg = tonumber(t.dmg) or 0 });
+		end
+	elseif type(r.taken) == "table" and type(r.taken.by) == "table" then
+		for who, b in pairs(r.taken.by) do
+			table.insert(rows, { name = (who ~= "" and who ~= "?") and who or "No attacker named (affixes)", dmg = b.dmg or 0, hits = b.hits, max = b.max });
+		end
+	end
+	table.sort(rows, function(a, b) return a.dmg > b.dmg; end);
+	for _, t in ipairs(rows) do
+		total = total + t.dmg;
+	end
+	local top = rows[1] and rows[1].dmg or 1;
+	for _, t in ipairs(rows) do
+		local tip = {};
+		if t.hits then
+			table.insert(tip, string.format("Blows: %d, biggest %s", t.hits, Num(t.max)));
+		end
+		table.insert(out, { name = t.name, right = string.format("%s  %s", Num(t.dmg), Pct(t.dmg, total)), frac = t.dmg / max(1, top), color = COL.taken, tip = tip });
+	end
+	local absorbed = type(r.taken) == "table" and r.taken.absorbed or 0;
+	return string.format("Taken %s · absorbed %s", Num(total), Num(absorbed)), out;
+end
+
+-- ─── splits and personal bests ────────────────────────────────────────────────────────────────
+
+local function PBKey(r)
+	local z = (r.zoneInfo and r.zoneInfo.zone) or r.zone or "?";
+	return tostring(z) .. "|" .. tostring(r.diff or "");
+end
+ME.PBKey = PBKey;
+
+local function PBStore()
+	LairWatchDB = LairWatchDB or {};
+	LairWatchDB.dps = LairWatchDB.dps or { runs = {} };
+	LairWatchDB.dps.pb = LairWatchDB.dps.pb or {};
+	return LairWatchDB.dps.pb;
+end
+ME.PBStore = PBStore;
+
+-- The bosses killed in a run, in order: { name, t (run clock) }. A fight still going isn't one.
+local function Kills(r, live)
+	local out = {};
+	local n = getn(r.bosses or {});
+	for i, b in ipairs(r.bosses or {}) do
+		local going = live and i == n and (b.secs or 0) == 0;
+		if not going and not b.died then
+			table.insert(out, { name = tostring(b.name), t = (tonumber(b.at) or 0) + (tonumber(b.secs) or 0) });
+		end
+	end
+	return out;
+end
+ME.Kills = Kills;
+
+-- A boss fight ended (Collect.lua): its kill time, and each boss's best.
+function ME.OnKill(r, enc)
+	if not (r and enc) then
+		return;
+	end
+	if AZS_RUN and AZS_RUN.ph == "dead" then
+		enc.died = true; -- the fight ended with you down: no kill
+		return;
+	end
+	local pb = PBStore();
+	local key = PBKey(r);
+	local e = pb[key] or { best = {} };
+	pb[key] = e;
+	e.best = e.best or {};
+	local t = (tonumber(enc.at) or 0) + (tonumber(enc.secs) or 0);
+	local name = tostring(enc.name);
+	if not e.best[name] or t < e.best[name] then
+		e.best[name] = t;
+		enc.gold = true;
+	end
+end
+
+-- A run ended (Collect.lua): a victory faster than your best is your new best.
+function ME.OnEnd(r)
+	if not r or r.result ~= "victory" then
+		return;
+	end
+	local total = tonumber(r.endInfo and r.endInfo.t) or tonumber(r.secs) or 0;
+	if total <= 0 then
+		return;
+	end
+	local pb = PBStore();
+	local key = PBKey(r);
+	local e = pb[key] or { best = {} };
+	pb[key] = e;
+	if not e.total or total < e.total then
+		-- the best run it beat, so this run's splits still show against it
+		e.prevSplits, e.prevTotal = e.splits, e.total;
+		e.total, e.when, e.id, e.splits = total, r.when, r.id, Kills(r, false);
+		r.newPB = true;
+	end
+end
+
+local function SplitLines(r, live)
+	local out = {};
+	local e = PBStore()[PBKey(r)];
+	local pbAt = {};
+	local against = e and e.splits;
+	if e and e.id and e.id == r.id then
+		against = e.prevSplits; -- this run is the best run: timed against the one it beat
+	end
+	if against then
+		for _, s in ipairs(against) do
+			pbAt[s.name] = pbAt[s.name] or s.t;
+		end
+	end
+	local last;
+	for _, k in ipairs(Kills(r, live)) do
+		local d = pbAt[k.name] and (k.t - pbAt[k.name]) or nil;
+		local best = e and e.best and e.best[k.name];
+		local gold = best and k.t <= best + 0.05;
+		local right = Clock(k.t);
+		if d then
+			right = right .. "  " .. (d > 0 and "+" or "") .. Clock(d);
+			last = d;
+		end
+		local tip = {};
+		if pbAt[k.name] then
+			table.insert(tip, string.format("Your best run: %s", Clock(pbAt[k.name])));
+		end
+		if best then
+			table.insert(tip, string.format("Your fastest kill: %s", Clock(best)));
+		end
+		table.insert(out, { name = k.name, right = right, frac = 1,
+			color = gold and COL.gold or (d and (d <= 0 and COL.ahead or COL.behind)) or COL.plain, tip = tip });
+	end
+	-- now: a boss up, or the next one coming
+	if live then
+		local now = LW.RunClock and LW.RunClock() or 0;
+		for _, b in ipairs(AZS_SCHEDULE or {}) do
+			if b.state == "up" then
+				table.insert(out, { name = tostring(b.name) .. " (up)", right = Clock(now - (tonumber(b.at) or now)), frac = 0, color = COL.boss, tip = {} });
+			end
+		end
+		for _, b in ipairs(AZS_SCHEDULE or {}) do
+			local at = tonumber(b.at);
+			if b.state ~= "up" and b.state ~= "dead" and at and at > now then
+				local tip = {};
+				if pbAt[tostring(b.name)] then
+					table.insert(tip, string.format("Killed at %s in your best run", Clock(pbAt[tostring(b.name)])));
+				end
+				table.insert(out, { name = "Next: " .. tostring(b.name), right = "in " .. Clock(at - now), frac = 0, color = COL.plain, tip = tip });
+				break;
+			end
+		end
+	end
+	local head;
+	if e and e.total then
+		head = string.format("Best run %s", Clock(e.total));
+		if last then
+			head = head .. string.format(" · pace %s%s", last > 0 and "+" or "", Clock(last));
+		end
+	else
+		head = "No victory here yet to race";
+	end
+	if r.newPB then
+		head = "New best run! " .. Clock(tonumber(r.endInfo and r.endInfo.t) or r.secs);
+	end
+	return head, out;
+end
+
+-- One tab's heading and lines.
+function ME.Lines(tab, r, live)
+	r = r or ME.Run();
+	if not r then
+		return "No run recorded yet", {};
+	end
+	if tab == "bosses" then
+		return BossLines(r);
+	elseif tab == "healing" then
+		return HealLines(r);
+	elseif tab == "taken" then
+		return TakenLines(r);
+	elseif tab == "splits" then
+		return SplitLines(r, live);
+	end
+	return DamageLines(r);
+end
+
+-- ─── the window ───────────────────────────────────────────────────────────────────────────────
+
+local FONT = "Fonts\\FRIZQT__.TTF";
+local BAR = "Interface\\TargetingFrame\\UI-StatusBar";
+local ROW_H = 15;
+local W = 270;
+
+local win = CreateFrame("Frame", "LairWatchMeter", UIParent);
+win:SetWidth(W);
+win:SetHeight(60);
+win:SetPoint("RIGHT", UIParent, "RIGHT", -40, -60);
+win:SetFrameStrata("LOW");
+win:SetMovable(true);
+win:SetClampedToScreen(true);
+win:EnableMouse(true);
+win:RegisterForDrag("LeftButton");
+win:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background", edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+	edgeSize = 12, tile = true, tileSize = 16, insets = { left = 3, right = 3, top = 3, bottom = 3 } });
+win:SetBackdropColor(0.05, 0.04, 0.03, 0.8);
+win:SetBackdropBorderColor(1, 0.66, 0.2, 0.9);
+win:Hide();
+ME.frame = win;
+ME.scroll = 0;
+
+win.head = win:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall");
+win.head:SetFont(FONT, 10);
+win.head:SetJustifyH("LEFT");
+win.head:SetPoint("TOPLEFT", win, "TOPLEFT", 8, -24);
+
+-- the tabs along the top
+win.tabs = {};
+local tabX = 6;
+for _, tab in ipairs(TABS) do
+	local b = CreateFrame("Button", nil, win);
+	b:SetHeight(16);
+	b:SetWidth(50);
+	b:SetPoint("TOPLEFT", win, "TOPLEFT", tabX, -5);
+	b.text = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall");
+	b.text:SetFont(FONT, 10);
+	b.text:SetPoint("CENTER", b, "CENTER", 0, 0);
+	b.text:SetText(TAB_LABEL[tab]);
+	b.tab = tab;
+	b:SetScript("OnClick", function(self)
+		Cfg().meterTab = self.tab;
+		ME.scroll = 0;
+		ME.Update();
+	end);
+	win.tabs[tab] = b;
+	tabX = tabX + 52;
+end
+
+-- Restart: the quick restart (Reset.lua), the same as its key
+win.restart = CreateFrame("Button", nil, win);
+win.restart:SetHeight(14);
+win.restart:SetWidth(44);
+win.restart:SetPoint("TOPRIGHT", win, "TOPRIGHT", -6, -22);
+win.restart.text = win.restart:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall");
+win.restart.text:SetFont(FONT, 9);
+win.restart.text:SetPoint("CENTER", win.restart, "CENTER", 0, 0);
+win.restart.text:SetText("Restart");
+win.restart.text:SetTextColor(0.9, 0.45, 0.3);
+win.restart:SetScript("OnClick", function()
+	if LW.reset then
+		LW.reset.Press();
+	end
+end);
+win.restart:SetScript("OnEnter", function(self)
+	if GameTooltip then
+		GameTooltip:SetOwner(self, "ANCHOR_LEFT");
+		GameTooltip:AddLine("Restart the run", 1, 0.82, 0);
+		GameTooltip:AddLine("Ends it as a loss (everything it earned is kept) and starts it over.", 1, 1, 1);
+		GameTooltip:AddLine("A key for it: Key Bindings > Lair Watch.", 1, 1, 1);
+		GameTooltip:Show();
+	end
+end);
+win.restart:SetScript("OnLeave", function()
+	if GameTooltip then
+		GameTooltip:Hide();
+	end
+end);
+
+win.rows = {};
+local function Row(i)
+	local row = win.rows[i];
+	if not row then
+		row = CreateFrame("Button", nil, win);
+		row:SetHeight(ROW_H - 1);
+		row:SetWidth(W - 14);
+		row:SetPoint("TOPLEFT", win, "TOPLEFT", 7, -38 - (i - 1) * ROW_H);
+		row.bar = row:CreateTexture(nil, "ARTWORK");
+		row.bar:SetTexture(BAR);
+		row.bar:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0);
+		row.bar:SetHeight(ROW_H - 1);
+		row.left = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall");
+		row.left:SetFont(FONT, 10, "OUTLINE");
+		row.left:SetJustifyH("LEFT");
+		row.left:SetPoint("LEFT", row, "LEFT", 3, 0);
+		row.right = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall");
+		row.right:SetFont(FONT, 10, "OUTLINE");
+		row.right:SetJustifyH("RIGHT");
+		row.right:SetPoint("RIGHT", row, "RIGHT", -3, 0);
+		row:EnableMouse(true);
+		row:SetScript("OnEnter", function(self)
+			if not self.line or not GameTooltip then
+				return;
+			end
+			GameTooltip:SetOwner(self, "ANCHOR_LEFT");
+			GameTooltip:AddLine(self.line.name, 1, 0.82, 0);
+			for _, t in ipairs(self.line.tip or {}) do
+				GameTooltip:AddLine(t, 1, 1, 1);
+			end
+			GameTooltip:Show();
+		end);
+		row:SetScript("OnLeave", function()
+			if GameTooltip then
+				GameTooltip:Hide();
+			end
+		end);
+		win.rows[i] = row;
+	end
+	return row;
+end
+
+win:EnableMouseWheel(true);
+win:SetScript("OnMouseWheel", function(_, delta)
+	ME.scroll = max(0, ME.scroll - (delta or 0));
+	ME.Update();
+end);
+win:SetScript("OnDragStart", function(self)
+	if not Cfg().locked then
+		self:StartMoving();
+	end
+end);
+win:SetScript("OnDragStop", function(self)
+	self:StopMovingOrSizing();
+	local p, _, rp, x, y = self:GetPoint(1);
+	if LairWatchDB then
+		LairWatchDB.meterPos = { p, rp, x, y };
+	end
+end);
+
+function ME.Place()
+	win:ClearAllPoints();
+	local p = LairWatchDB and LairWatchDB.meterPos;
+	if p and p[1] then
+		win:SetPoint(p[1], UIParent, p[2] or p[1], p[3] or 0, p[4] or 0);
+	else
+		win:SetPoint("RIGHT", UIParent, "RIGHT", -40, -60);
+	end
+	win:SetScale(max(0.5, min(2, tonumber(Cfg().meterScale) or 1)));
+end
+
+-- The window drawn from the record as it stands.
+function ME.Update()
+	local cfg = Cfg();
+	if not cfg.meterShow then
+		win:Hide();
+		return;
+	end
+	local tab = cfg.meterTab or "damage";
+	if not TAB_LABEL[tab] then
+		tab = "damage";
+	end
+	local r, live = ME.Run();
+	local head, lines = ME.Lines(tab, r, live);
+	ME.head, ME.lines, ME.tab = head, lines, tab;
+	win.head:SetText(head);
+	for t, b in pairs(win.tabs) do
+		if t == tab then
+			b.text:SetTextColor(1, 0.82, 0);
+		else
+			b.text:SetTextColor(0.6, 0.6, 0.6);
+		end
+	end
+	local rows = max(3, min(20, floor(tonumber(cfg.meterRows) or 8)));
+	ME.scroll = min(ME.scroll, max(0, getn(lines) - rows));
+	for i = 1, rows do
+		local row = Row(i);
+		local line = lines[i + ME.scroll];
+		if line then
+			row.line = line;
+			row.left:SetText(line.name);
+			row.right:SetText(line.right);
+			local c = line.color or COL.plain;
+			row.bar:SetVertexColor(c[1], c[2], c[3], 0.85);
+			row.bar:SetWidth(max(1, (W - 14) * max(0, min(1, line.frac or 0))));
+			if (line.frac or 0) > 0 then
+				row.bar:Show();
+			else
+				row.bar:Hide();
+			end
+			row.left:Show();
+			row.right:Show();
+			row:Show();
+		else
+			row.line = nil;
+			row:Hide();
+		end
+	end
+	for i = rows + 1, getn(win.rows) do
+		win.rows[i]:Hide();
+		win.rows[i].line = nil;
+	end
+	win:SetHeight(44 + rows * ROW_H);
+	win:Show();
+end
+
+local acc = 0;
+local tick = CreateFrame("Frame");
+tick:SetScript("OnUpdate", function(_, elapsed)
+	acc = acc + (elapsed or 0);
+	if acc < 0.5 then
+		return;
+	end
+	acc = 0;
+	if Cfg().meterShow then
+		pcall(ME.Update);
+	elseif win:IsShown() then
+		win:Hide();
+	end
+end);
+
+-- /lairs meter [tab | scale N]: shows or hides the window, or opens a tab.
+function ME.Slash(arg, print)
+	local cfg = Cfg();
+	arg = string.lower(arg or "");
+	if TAB_LABEL[arg] then
+		cfg.meterShow, cfg.meterTab = true, arg;
+	elseif arg == "reset" then
+		if LairWatchDB then
+			LairWatchDB.meterPos = nil;
+		end
+		ME.Place();
+	else
+		cfg.meterShow = not cfg.meterShow;
+	end
+	ME.Place();
+	ME.Update();
+	if print then
+		print("meter " .. (cfg.meterShow and ("shown (" .. TAB_LABEL[cfg.meterTab or "damage"] .. ")") or "hidden")
+			.. ". Tabs: damage, bosses, healing, taken, splits.");
+	end
+end
+
+-- /lairs pb [clear]: your best runs, or forget them.
+function ME.PBSlash(arg, print)
+	local pb = PBStore();
+	if arg == "clear" then
+		for k in pairs(pb) do
+			pb[k] = nil;
+		end
+		print("best runs forgotten.");
+		return;
+	end
+	local any = false;
+	for key, e in pairs(pb) do
+		if e.total then
+			any = true;
+			local parts = {};
+			for _, s in ipairs(e.splits or {}) do
+				table.insert(parts, s.name .. " " .. Clock(s.t));
+			end
+			print(string.format("%s: %s%s", key, Clock(e.total), getn(parts) > 0 and (" (" .. table.concat(parts, ", ") .. ")") or ""));
+		end
+	end
+	if not any then
+		print("no best run yet: a victory sets one for its arena and difficulty.");
+	end
+end
