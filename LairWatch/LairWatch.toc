@@ -1,7 +1,7 @@
 ## Interface: 30300
 ## Title: Lair Watch
 ## Notes: Telegraphs for your own skills, set bonuses and jewelry (growing with each skill's area), your own sound for any skill, the guardians' spawn timers, the goblin portal's time left, skull marks on the treasury's goblins and a tally of each treasury, a damage log of every run for its page, rings, timers and arrows for chests, a choice of the game's own mouse cursors (or an outline under it), minimap buttons for the game's spell effects and damage numbers, a melee range ring and range rings round you of any size, icons for your skills' and racials' cooldowns, a timer and 3D pointer for the next guardian, and where empty lairs take their next guardian. Type /lairs or click the compass on the minimap for its settings.
-## Version: 1.28.03
+## Version: 1.28.04
 ## Dependencies: AzerothSurvivorsAPI
 ## OptionalDeps: AzerothSurvivors
 ## SavedVariables: LairWatchDB

@@ -1760,16 +1760,21 @@ local function BuildGeneral()
 	CCheck(g, "Every hit", "dpsHits", "Keep every hit too, with buffs, debuffs, casts and blows taken, for the page's filters", DL);
 	CStep(g, "For the newest", "dpsJournalRuns", 1, 1, 20, function(v) return string.format(v == 1 and "%d run" or "%d runs", v); end,
 		function() return Cfg().dpsCollect and (Cfg().dpsJournal or Cfg().dpsHits); end);
-	CCheck(g, "Meter window", "meterShow", "Damage, boss fights, healing, damage taken and boss splits against your best run, from the damage log (/lairs meter)", DL);
-	local function MW() return Cfg().dpsCollect and Cfg().meterShow; end
-	CChoice(g, "Opens on", "meterTab", { { "damage", "Damage", 60 }, { "bosses", "Bosses", 55 }, { "splits", "Splits", 50 } }, MW);
-	CStep(g, "Lines", "meterRows", 1, 3, 20, function(v) return string.format("%d", v); end, MW);
-	CStep(g, "Size", "meterScale", 0.05, 0.5, 2, function(v) return string.format("%d%%", floor(v * 100 + 0.5)); end, MW);
 	Actions(g, "Clear", DL, { { "Forget every recorded run", function()
 		if LW.collect then
 			LW.collect.Clear();
 		end
 	end } });
+
+	-- the meter window (Meter.lua)
+	Section(g, "Damage meter");
+	CCheck(g, "Meter window", "meterShow", "Damage, boss fights, healing, damage taken and boss splits against your best run, from the damage log (/lairs meter)", DL);
+	local function MW() return Cfg().dpsCollect and Cfg().meterShow; end
+	CCheck(g, "Lock it", "meterLocked", "Can't be dragged (/lairs meter lock, /lairs meter unlock)", MW);
+	CCheck(g, "Border", "meterBorder", "The border round the window", MW);
+	CChoice(g, "Opens on", "meterTab", { { "damage", "Damage", 60 }, { "bosses", "Bosses", 55 }, { "splits", "Splits", 50 } }, MW);
+	CStep(g, "Lines", "meterRows", 1, 3, 20, function(v) return string.format("%d", v); end, MW);
+	CStep(g, "Size", "meterScale", 0.05, 0.5, 2, function(v) return string.format("%d%%", floor(v * 100 + 0.5)); end, MW);
 
 	-- the outline round the mouse cursor (Cursor.lua)
 	Section(g, "Cursor");

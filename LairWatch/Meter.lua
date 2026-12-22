@@ -433,10 +433,22 @@ win:SetMovable(true);
 win:SetClampedToScreen(true);
 win:EnableMouse(true);
 win:RegisterForDrag("LeftButton");
-win:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background", edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-	edgeSize = 12, tile = true, tileSize = 16, insets = { left = 3, right = 3, top = 3, bottom = 3 } });
-win:SetBackdropColor(0.05, 0.04, 0.03, 0.8);
-win:SetBackdropBorderColor(1, 0.66, 0.2, 0.9);
+-- its look: the border on or off (meterBorder)
+local look;
+local function Look()
+	local border = Cfg().meterBorder ~= false;
+	if look == border then
+		return;
+	end
+	look = border;
+	win:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background", edgeFile = border and "Interface\\Tooltips\\UI-Tooltip-Border" or nil,
+		edgeSize = 12, tile = true, tileSize = 16,
+		insets = border and { left = 3, right = 3, top = 3, bottom = 3 } or { left = 0, right = 0, top = 0, bottom = 0 } });
+	win:SetBackdropColor(0.05, 0.04, 0.03, 0.8);
+	win:SetBackdropBorderColor(1, 0.66, 0.2, 0.9);
+	ME.border = border;
+end
+Look();
 win:Hide();
 ME.frame = win;
 ME.scroll = 0;
@@ -546,7 +558,7 @@ win:SetScript("OnMouseWheel", function(_, delta)
 	ME.Update();
 end);
 win:SetScript("OnDragStart", function(self)
-	if not Cfg().locked then
+	if not Cfg().meterLocked then
 		self:StartMoving();
 	end
 end);
@@ -576,6 +588,7 @@ function ME.Update()
 		win:Hide();
 		return;
 	end
+	Look();
 	local tab = cfg.meterTab or "damage";
 	if not TAB_LABEL[tab] then
 		tab = "damage";
@@ -645,6 +658,9 @@ function ME.Slash(arg, print)
 	arg = string.lower(arg or "");
 	if TAB_LABEL[arg] then
 		cfg.meterShow, cfg.meterTab = true, arg;
+	elseif arg == "lock" or arg == "unlock" then
+		cfg.meterLocked = arg == "lock";
+		cfg.meterShow = true;
 	elseif arg == "reset" then
 		if LairWatchDB then
 			LairWatchDB.meterPos = nil;
@@ -657,7 +673,7 @@ function ME.Slash(arg, print)
 	ME.Update();
 	if print then
 		print("meter " .. (cfg.meterShow and ("shown (" .. TAB_LABEL[cfg.meterTab or "damage"] .. ")") or "hidden")
-			.. ". Tabs: damage, bosses, healing, taken, splits.");
+			.. (cfg.meterLocked and ", locked" or ", unlocked (drag it)") .. ". Tabs: damage, bosses, healing, taken, splits; lock, unlock.");
 	end
 end
 

@@ -29,7 +29,7 @@ local sqrt, sin, cos, atan2, abs, min, max, floor, ceil = math.sqrt, math.sin, m
 	math.min, math.max, math.floor, math.ceil;
 local PI = math.pi;
 
-LW.VERSION = "1.28.03";
+LW.VERSION = "1.28.04";
 
 -- How far a new guardian's spot must be from the hero and from every lair held (tick_lairs' 50.0).
 local SPACING = 50;
@@ -150,6 +150,8 @@ local DEFAULTS = {
 	meterTab = "damage",    -- the tab open
 	meterRows = 8,          -- lines shown (the mouse wheel scrolls the rest)
 	meterScale = 1,         -- its size
+	meterLocked = false,    -- can't be dragged
+	meterBorder = true,     -- the border round it
 	-- the treasury's goblins (Goblins.lua): a skull raid mark over each, or a ring under each
 	goblinMark = true,      -- mark them
 	goblinMarkHow = "skull", -- "skull" over each, "ring" under each, or "both"
