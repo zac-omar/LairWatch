@@ -59,6 +59,8 @@ local ICONS = {
 	arena = "Interface\\Icons\\INV_Misc_Coin_02",
 	bosses = "Interface\\Icons\\INV_Misc_Bone_HumanSkull_01",
 	meter = "Interface\\Icons\\Ability_DualWield",
+	herobar = "Interface\\Icons\\Spell_Holy_SealOfMight",
+	targetbar = "Interface\\Icons\\Ability_Hunter_SniperShot",
 	sounds = "Interface\\Icons\\INV_Misc_Drum_02",
 	icons = "Interface\\Icons\\Spell_Holy_BorrowedTime",
 	class = "Interface\\Icons\\INV_Misc_QuestionMark",
@@ -665,6 +667,85 @@ local function IconDrop(panel, label, when, get, set, key)
 end
 O.IconDrop = IconDrop;
 
+-- A dropdown of a list: items() gives { value, text } each (at most 16); a button with the chosen
+-- one's text, a click opens the list under it, a pick sets it and closes it.
+local function ListDrop(panel, label, when, items, get, set, key)
+	local row = Row(panel, label, when, 24);
+	local drop = Button(row, "", 150, 22, nil);
+	drop:SetPoint("LEFT", row, "LEFT", CX, 0);
+	drop.text:ClearAllPoints();
+	drop.text:SetPoint("LEFT", drop, "LEFT", 8, 0);
+	drop.arrow = Label(drop, "v");
+	drop.arrow:SetTextColor(0.7, 0.7, 0.75);
+	drop.arrow:SetPoint("RIGHT", drop, "RIGHT", -8, 0);
+	local list = CreateFrame("Frame", nil, drop);
+	list:SetBackdrop(FLAT);
+	list:SetBackdropColor(0.06, 0.06, 0.09, 0.98);
+	list:SetBackdropBorderColor(0.75, 0.55, 1, 1);
+	list:SetFrameStrata("FULLSCREEN_DIALOG");
+	list:SetWidth(150);
+	list:SetPoint("TOPLEFT", drop, "BOTTOMLEFT", 0, -2);
+	list:Hide();
+	local buttons = {};
+	for i = 1, 16 do
+		local index = i;
+		local b = Button(list, "", 144, 18, function()
+			local it = items()[index];
+			if it then
+				set(it[1]);
+			end
+			list:Hide();
+			Done();
+		end);
+		b:SetBackdropColor(0, 0, 0, 0);
+		b:SetBackdropBorderColor(0, 0, 0, 0);
+		b:SetPoint("TOPLEFT", list, "TOPLEFT", 3, -3 - (i - 1) * 18);
+		b.text:ClearAllPoints();
+		b.text:SetPoint("LEFT", b, "LEFT", 6, 0);
+		b:Hide();
+		buttons[i] = b;
+	end
+	local function Fill()
+		local its = items();
+		for i = 1, 16 do
+			local it = its[i];
+			if it then
+				buttons[i].text:SetText(it[2]);
+				buttons[i].value = it[1];
+				SetActive(buttons[i], get() == it[1]);
+				buttons[i]:Show();
+			else
+				buttons[i]:Hide();
+			end
+		end
+		list:SetHeight(min(16, getn(its)) * 18 + 6);
+	end
+	drop:SetScript("OnClick", function()
+		if list:IsShown() then
+			list:Hide();
+		else
+			Fill();
+			list:Show();
+		end
+	end);
+	row:SetScript("OnHide", function()
+		list:Hide();
+	end);
+	row.drop, row.list, row.items, row.key, row.get, row.listItems = drop, list, buttons, key, get, items;
+	table.insert(panel.refreshers, function()
+		local v = get();
+		local text = tostring(v);
+		for _, it in ipairs(items()) do
+			if it[1] == v then
+				text = it[2];
+			end
+		end
+		drop.text:SetText(text);
+	end);
+	return row;
+end
+O.ListDrop = ListDrop;
+
 -- A number with - and + (shift: five steps), the mouse wheel over the row too. A click on the
 -- number opens a box to type it in, any value from lo to hi (it takes effect as you type; Enter or a
 -- click away keeps it, Escape puts the old one back).
@@ -990,9 +1071,9 @@ local function Many(d) return d.shape == "ground" or d.shape == "burst"; end
 -- ─── the tabs down the left side ─────────────────────────────────────────────────────────────
 
 -- Lair Watch's own pages, in the order their tabs stand; the telegraphs' come after them
-local NAV_PAGES = { "general", "guardians", "arena", "bosses", "meter", "icons", "sounds" };
+local NAV_PAGES = { "general", "guardians", "arena", "bosses", "meter", "herobar", "icons", "sounds" };
 O.NAV_PAGES = NAV_PAGES;
-local TAB_STEP = 24;  -- a tab and the gap under it (all of them fit above the version line)
+local TAB_STEP = 23;  -- a tab and the gap under it (all of them fit above the version line)
 
 local function Tab(id, icon, text)
 	local b = CreateFrame("Button", nil, ui.nav);
@@ -1074,6 +1155,7 @@ local function BuildNav()
 	Tab("arena", ICONS.arena, "Arena");
 	Tab("bosses", ICONS.bosses, "Bosses");
 	Tab("meter", ICONS.meter, "Damage meter");
+	Tab("herobar", ICONS.herobar, "Bars");
 	Tab("icons", ICONS.icons, "GhettoAuras");
 	Tab("sounds", ICONS.sounds, "Sounds");
 	ui.classHead = Label(ui.nav, "TELEGRAPHS", "GameFontNormalSmall");
@@ -2241,6 +2323,457 @@ local function BuildBosses()
 
 	PageColours(g);
 	Scrolls(g, -(H - TOP - 10 - 10), 6);
+	table.insert(g.refreshers, function() Layout(g); end); -- (1.29: missing since 1.28.15, its rows lay in a heap)
+end
+
+-- The Hero bar page (HeroBar.lua): every part of the bar, on four tabs as the original's (Bar,
+-- Health & mana, Shields, Icons), and the game's frames it can hide.
+
+local BuildTargetBar;
+
+-- The target bar's rows (on the Bars page, under its Target bar button), as the original's page:
+-- its four tabs, every setting.
+BuildTargetBar = function(g)
+	local T = LW.targetBar;
+	local HB = LW.heroBar;
+	if not T then
+		return;
+	end
+	local SUBS = { { "frame", "Bar", 50 }, { "health", "Health & mana", 104 }, { "text", "Name & numbers", 112 },
+		{ "auras", "Debuffs & buffs", 112 } };
+	ui.targetTab = ui.targetTab or "frame";
+	local function Picked() return ui.barsTab == "target"; end
+	Choice(g, "", Picked, SUBS, function() return ui.targetTab; end, function(v) ui.targetTab, g.offset = v, 0; end);
+	local function S() return T.S() or {}; end
+	local function Get(key) return function() return S()[key]; end; end
+	local function Set(key) return function(v) S()[key] = v; end; end
+	local tab = "frame";
+	local function On(extra)
+		local t = tab;
+		return function()
+			return ui.barsTab == "target" and ui.targetTab == t and (not extra or extra()) and true or false;
+		end;
+	end
+	local function Is(key, v) return function() return S()[key] == v; end; end
+	local function Yes(key) return function() return S()[key] and true or false; end; end
+	local function Times(v) return string.format("%d%%", floor(v * 100 + 0.5)); end
+	local function Count(v) return tostring(v); end
+	local function NotNone() return S().text ~= "none"; end
+	local function ByKind() return S().healthColor == "kind"; end
+	local function TCheck(label, key, hint, when, set)
+		return Check(g, label, On(when), Get(key), set or Set(key), hint, "targetBar." .. key);
+	end
+	local function TStep(label, key, step, lo, hi, fmt, when)
+		return Stepper(g, label, On(when), Get(key), Set(key), step, lo, hi, fmt, "targetBar." .. key);
+	end
+	local function TChoice(label, key, choices, when, set)
+		return Choice(g, label, On(when), choices, Get(key), set or Set(key), "targetBar." .. key);
+	end
+	local function TColor(label, key, when)
+		return Color(g, label, On(when), function() return S()[key]; end, function() return T.Defaults()[key]; end, nil, "targetBar." .. key);
+	end
+	local SIDES = { { "above", "Above", 60 }, { "below", "Below", 60 } };
+	local ALIGN = { { "left", "Left", 50 }, { "center", "Middle", 60 }, { "right", "Right", 50 } };
+
+	tab = "frame";
+	Section(g, "Target bar");
+	TCheck("Show it", "on", "The enemy you target: its health, name, debuffs and buffs.");
+	TCheck("Locked", "locked", "Unlock it to drag it; right-click it to lock it again.");
+	TChoice("Place", "anchor", { { "screen", "Where you put it", 120 }, { "bar", "By the hero bar", 120 } });
+	TChoice("Side", "side", { { "right", "Right", 54 }, { "left", "Left", 50 }, { "above", "Above", 56 }, { "below", "Below", 56 } },
+		Is("anchor", "bar"));
+	TStep("Gap", "gap", 1, 0, 200, Px, Is("anchor", "bar"));
+	Text(g, "", On(function() return S().anchor == "bar" and not (HB and HB.S() and HB.S().on); end),
+		function() return "The hero bar is off: it stays where you put it until the bar is on."; end, nil, true);
+	TChoice("Look", "look", { { "subdued", "Subdued", 80 }, { "sleek", "Sleek", 70 }, { "bold", "Bold", 60 } }, nil,
+		function(v) T.ApplyLook(v); end);
+	Actions(g, "Position", On(), { { "Reset position", function()
+		local d, s = T.Defaults(), S();
+		s.anchor, s.point, s.rel, s.x, s.y = "screen", d.point, d.rel, d.x, d.y;
+		Done();
+	end } });
+	-- the demo (shown even while it's off; your settings stay as they are); again to stop it
+	local try = Row(g, "Try it", On());
+	local test = Button(try, "Test", 80, 18, function() T.Test(); Done(); end);
+	test:SetPoint("LEFT", try, "LEFT", CX, 0);
+	try.button = test;
+	ui.targetTest = test;
+	table.insert(g.live, function() test.text:SetText(T.Testing() and "Stop test" or "Test"); end);
+
+	Section(g, "Size");
+	TStep("Width", "width", 10, 60, 700, Px);
+	TStep("Height", "height", 1, 3, 60, Px);
+	TStep("Scale", "scale", 0.05, 0.5, 3, Times);
+	TStep("Opacity", "alpha", 0.05, 0.1, 1, Pct);
+
+	Section(g, "Game frames");
+	Check(g, "Hide enemy frame", On(), function() return HB and HB.S() and HB.S().hideTarget; end,
+		function(v) if HB and HB.S() then HB.S().hideTarget = v; HB.Park(); end end, "The frame of the enemy you target.",
+		"targetBar.hideTarget");
+
+	Section(g, "Start over");
+	Actions(g, "Target bar", On(), { { "Reset the target bar", function()
+		Confirm("Every target bar setting goes back to its default, its place too. This can't be undone.",
+			"Reset", function() T.Reset(); Done(); end);
+	end } });
+	Text(g, "/lairs target", On(), function() return "shows or hides it (lock, unlock, test, reset)"; end);
+
+	tab = "health";
+	Section(g, "Health");
+	TChoice("Colour", "healthColor", { { "kind", "By kind", 70 }, { "health", "By health", 80 }, { "custom", "Your own", 80 } });
+	TColor("Your colour", "healthRGB", Is("healthColor", "custom"));
+	TColor("Enemies", "kindNormal", ByKind);
+	TColor("Elites", "kindElite", ByKind);
+	TColor("Guardians", "kindGuardian", ByKind);
+	TColor("Bosses", "kindBoss", ByKind);
+	TColor("Friends", "kindFriend", ByKind);
+	TChoice("Bar", "texture", { { "shaded", "Shaded", 70 }, { "flat", "Flat", 60 } });
+	TStep("Background", "bgAlpha", 0.05, 0, 1, Pct);
+	TCheck("Border", "border", "A thin dark line round it, in the execute colour while in range.");
+	TCheck("Gloss", "gloss", "Light along its top.");
+	TCheck("Light sweep", "sheen", "A soft light runs across it now and then.");
+	TCheck("Smooth", "smooth", "It slides to new values instead of jumping.");
+	TCheck("Damage trail", "trail", "What a hit took lingers a moment, then drains away.");
+
+	Section(g, "Execute range");
+	TStep("Execute below", "execAt", 1, 0, 90, function(v) return v > 0 and string.format("%d%%", v) or "Off"; end);
+	TColor("Execute colour", "execRGB", function() return (S().execAt or 0) > 0; end);
+
+	Section(g, "Mana");
+	TCheck("Show mana", "power", "Or rage, energy or runic power: a thin bar under its health.");
+	TStep("Mana height", "powerHeight", 1, 1, 20, Px, Yes("power"));
+
+	tab = "text";
+	Section(g, "Health");
+	TChoice("Numbers", "text", { { "none", "None", 50 }, { "percent", "%", 36 }, { "current", "Health", 60 },
+		{ "both", "Health / max", 90 }, { "full", "All", 40 } });
+	TChoice("Numbers at", "textPos", { { "center", "Middle", 60 }, { "left", "Left", 50 }, { "right", "Right", 50 } }, NotNone);
+	TStep("Number size", "textSize", 1, 7, 24, Px, NotNone);
+	Section(g, "Name");
+	TCheck("Show name", "name", "Its name, and what it is: an elite, a guardian or a boss.");
+	TChoice("Name at", "namePos", { { "above", "Above", 60 }, { "inside", "Inside", 60 }, { "below", "Below", 60 } }, Yes("name"));
+	TStep("Name size", "nameSize", 1, 7, 24, Px, Yes("name"));
+	TChoice("Name colour", "nameColor", { { "kind", "By kind", 70 }, { "white", "White", 60 } }, Yes("name"));
+	TCheck("Its kind", "kindTag", "Elite, Guardian or Boss: on a row of its own, or after its name.", Yes("name"));
+	local function Lined() return S().name and S().namePos ~= "inside"; end
+	TChoice("Its kind at", "kindAt", { { "row", "Second row", 90 }, { "name", "By the name", 100 } },
+		function() return Lined() and S().kindTag; end);
+	TCheck("Its target", "tot", "Whom it's after, at the right of its name.");
+	TChoice("Its target at", "totAt", { { "name", "Name's row", 90 }, { "row", "Second row", 90 }, { "auto", "Moves up if needed", 130 } },
+		function() return Lined() and S().tot; end);
+	TChoice("Target mark", "totMark", { { "sword", "Sword", 64 }, { "arrow", "Arrow", 60 }, { "word", "Word", 60 }, { "none", "None", 56 } },
+		Yes("tot"));
+	TCheck("Class colours", "totClass", "A teammate's name in their class's colour.", Yes("tot"));
+	TCheck("Warn when it's you", "totYou", "\"You\" in the warning colour when it's after you.", Yes("tot"));
+	TColor("Warning colour", "totYouRGB", function() return S().tot and S().totYou; end);
+	Section(g, "Level");
+	TCheck("Show level", "level", "Its level, with its name or by the bar.");
+	TChoice("Level at", "levelPos", { { "name", "Before the name", 110 }, { "after", "After the name", 100 },
+		{ "row", "Second row", 90 }, { "left", "Left", 50 }, { "inside", "Inside", 60 } }, Yes("level"));
+	TStep("Level size", "levelSize", 1, 7, 24, Px, function()
+		return S().level and ((S().levelPos ~= "name" and S().levelPos ~= "after") or not S().name);
+	end);
+	TColor("Level colour", "levelRGB", Yes("level"));
+
+	tab = "auras";
+	Section(g, "Debuffs");
+	TCheck("Show debuffs", "debuffs", "What's on it, yours and your team's.");
+	TStep("Most debuffs", "debuffsMax", 1, 1, 40, Count, Yes("debuffs"));
+	TStep("Icon size", "debuffSize", 1, 8, 64, Px, Yes("debuffs"));
+	TChoice("Side", "debuffSide", SIDES, Yes("debuffs"));
+	TChoice("Line up", "debuffAlign", ALIGN, Yes("debuffs"));
+	Section(g, "Buffs");
+	TCheck("Show buffs", "buffs", "What helps it, when it has any.");
+	TStep("Most buffs", "buffsMax", 1, 1, 32, Count, Yes("buffs"));
+	TStep("Icon size", "buffSize", 1, 8, 64, Px, Yes("buffs"));
+	TChoice("Side", "buffSide", SIDES, Yes("buffs"));
+	TChoice("Line up", "buffAlign", ALIGN, Yes("buffs"));
+	Section(g, "Both");
+	TStep("Per row", "perRow", 1, 1, 40, Count);
+	TStep("Gap", "auraGap", 1, 0, 20, Px);
+	TCheck("Stacks", "stacks", "How many, on the icon.");
+	TCheck("Seconds left", "timers", "Where the game tells it: a guardian's and a boss's, and any the client times.");
+	TCheck("Time shade", "shade", "Dark over the time that's gone.");
+	TCheck("Colour by type", "typeColor", "A debuff's edge by what takes it off: magic, curse, disease, poison.");
+	TCheck("Tooltips", "tips", "What it is when you point at it.");
+end
+
+local function BuildHeroBar()
+	local g = Page("herobar");
+	ui.herobar = g;
+	local HB = LW.heroBar;
+	local SUBS = { { "bar", "Bar", 50 }, { "health", "Health & mana", 104 }, { "shields", "Shields", 64 }, { "icons", "Icons", 50 } };
+	ui.heroTab = ui.heroTab or "bar";
+	local function S() return HB.S() or {}; end
+	local function Get(key) return function() return S()[key]; end; end
+	local function Set(key) return function(v) S()[key] = v; HB.dirty = true; end; end
+	local tab = "bar";
+	-- each row on its tab only (and its own `when`)
+	local function On(extra)
+		local t = tab;
+		return function()
+			return (ui.barsTab or "hero") == "hero" and ui.heroTab == t and (not extra or extra()) and true or false;
+		end;
+	end
+	local function Is(key, v) return function() return S()[key] == v; end; end
+	local function Yes(key) return function() return S()[key] and true or false; end; end
+	local function Times(v) return string.format("%d%%", floor(v * 100 + 0.5)); end
+	local function Count(v) return tostring(v); end
+	local function NotNone() return S().text ~= "none"; end
+	local function HCheck(label, key, hint, when, set)
+		return Check(g, label, On(when), Get(key), set or Set(key), hint, "heroBar." .. key);
+	end
+	local function HStep(label, key, step, lo, hi, fmt, when)
+		return Stepper(g, label, On(when), Get(key), Set(key), step, lo, hi, fmt, "heroBar." .. key);
+	end
+	local function HChoice(label, key, choices, when, set)
+		return Choice(g, label, On(when), choices, Get(key), set or Set(key), "heroBar." .. key);
+	end
+	local function HColor(label, key, when)
+		return Color(g, label, On(when), function() return S()[key]; end, function() return HB.Defaults()[key]; end, nil, "heroBar." .. key);
+	end
+	-- which bar (the original's Bars page: the hero bar and the target bar), then its own tabs
+	ui.barsTab = ui.barsTab or "hero";
+	Choice(g, "", nil, { { "hero", "Hero bar", 90 }, { "target", "Target bar", 96 } }, function() return ui.barsTab; end,
+		function(v) ui.barsTab, g.offset = v, 0; end);
+	local function HeroPicked() return (ui.barsTab or "hero") == "hero"; end
+	Choice(g, "", HeroPicked, SUBS, function() return ui.heroTab; end, function(v) ui.heroTab, g.offset = v, 0; end);
+	-- the page's heading: the bar picked
+	table.insert(g.refreshers, function()
+		if page ~= "herobar" then
+			return;
+		end
+		if ui.barsTab == "target" then
+			ui.pageIcon:SetTexture(ICONS.targetbar);
+			ui.pageTitle:SetText("Target bar");
+			ui.pageSub:SetText("The enemy you target: its health, name, debuffs and buffs on a bar of their own.");
+		else
+			ui.pageIcon:SetTexture(ICONS.herobar);
+			ui.pageTitle:SetText("Hero bar");
+			ui.pageSub:SetText("Your health, shields, mana, level and icons as a bar of your own; the game's frames it can hide.");
+		end
+	end);
+
+	tab = "bar";
+	Section(g, "Hero bar");
+	HCheck("Show it", "on", "Your health, shields, mana and icons, where you want them.");
+	HCheck("Locked", "locked", "Unlock it to drag it; right-click it to lock it again.");
+	HChoice("Place", "anchor", { { "screen", "Where you put it", 120 }, { "hero", "Above your hero", 120 },
+		{ "under", "Under your hero", 120 } });
+	HStep("Height above you", "above", 0.2, 0, 8, Yd, Is("anchor", "hero"));
+	HStep("Gap under you", "below", 1, 0, 200, Px, Is("anchor", "under"));
+	HChoice("Look", "look", { { "subdued", "Subdued", 80 }, { "sleek", "Sleek", 70 }, { "bold", "Bold", 60 } }, nil,
+		function(v) HB.ApplyLook(v); end);
+	Actions(g, "Position", On(), { { "Reset position", function()
+		local d, s = HB.Defaults(), S();
+		s.anchor, s.point, s.rel, s.x, s.y = "screen", d.point, d.rel, d.x, d.y;
+		Done();
+	end } });
+	-- the demo (shown even while it's off; your settings stay as they are); again to stop it
+	local try = Row(g, "Try it", On());
+	local test = Button(try, "Test", 80, 18, function() HB.Test(); Done(); end);
+	test:SetPoint("LEFT", try, "LEFT", CX, 0);
+	try.button = test;
+	table.insert(g.live, function() test.text:SetText(HB.Testing() and "Stop test" or "Test"); end);
+
+	Section(g, "Size");
+	HStep("Width", "width", 10, 60, 700, Px);
+	HStep("Height", "height", 1, 3, 60, Px);
+	HStep("Scale", "scale", 0.05, 0.5, 3, Times);
+	HStep("Opacity", "alpha", 0.05, 0.1, 1, Pct);
+	HCheck("Fade when full", "fadeFull", "Fainter while your health is full and you have no shield.");
+	HStep("Faded to", "fadeAlpha", 0.05, 0, 1, Pct, Yes("fadeFull"));
+
+	Section(g, "Game frames");
+	HCheck("Hide your frame", "hidePlayer", "The game's player frame.", nil, function(v) S().hidePlayer = v; HB.Park(); end);
+	-- the skill and jewelry icons under your frame: the game's own "build" part (AZS_SetHudShown)
+	local function HasBuild() return HB.HasBuild(); end
+	Check(g, "Hide your skill icons", On(HasBuild), function()
+			return HasBuild() and not AZS_IsHudShown("build");
+		end,
+		function(v)
+			-- (kept as ours too, put on again each session)
+			S().hideBuild = v and true or false;
+			if HasBuild() then
+				AZS_SetHudShown("build", not v);
+			end
+		end, "The game's skill and jewelry icons under your frame (its build row).", "heroBar.hideBuild");
+	HCheck("Hide your buffs", "hideBuffs", "The game's buff icons by the minimap (the hero bar can show them instead).", nil,
+		function(v) S().hideBuffs = v; HB.Park(); end);
+	-- (the enemy's frame: on the target bar's page, the bar that takes its place; one box for it, as
+	-- the original)
+	Text(g, "/lairs what", On(), function() return "names the frame under the mouse, and what these hide"; end);
+
+	Section(g, "Start over");
+	Actions(g, "Hero bar", On(), { { "Reset the hero bar", function()
+		Confirm("Every hero bar setting goes back to its default, its place too. This can't be undone.",
+			"Reset", function() HB.Reset(); Done(); end);
+	end } });
+	Text(g, "/lairs bar", On(), function() return "shows or hides it (lock, unlock, test, reset, shield)"; end);
+
+	tab = "health";
+	Section(g, "Health");
+	HChoice("Colour", "healthColor", { { "health", "By health", 80 }, { "class", "Class", 60 }, { "custom", "Your own", 80 } });
+	HColor("Your colour", "healthRGB", Is("healthColor", "custom"));
+	HChoice("Bar", "texture", { { "shaded", "Shaded", 70 }, { "flat", "Flat", 60 } });
+	HChoice("Fills from", "hpFrom", { { "left", "Left", 50 }, { "right", "Right", 50 } });
+	HChoice("Numbers", "text", { { "none", "None", 50 }, { "percent", "%", 36 }, { "current", "Health", 60 },
+		{ "both", "Health / max", 90 }, { "full", "All", 40 } });
+	HCheck("Shield in the numbers", "textShield", "Health + shield: with Health / max, (health + shield) / max.", NotNone);
+	HChoice("Numbers at", "textPos", { { "center", "Middle", 60 }, { "left", "Left", 50 }, { "right", "Right", 50 },
+		{ "above", "Above", 56 } }, NotNone);
+	HStep("Number size", "textSize", 1, 7, 24, Px, NotNone);
+	HStep("Background", "bgAlpha", 0.05, 0, 1, Pct);
+	HCheck("Border", "border", "A thin dark line round it, red and pulsing at low health.");
+	HCheck("Gloss", "gloss", "Light along its top.");
+	HCheck("Light sweep", "sheen", "A soft light runs across it now and then.");
+	HCheck("Smooth", "smooth", "It slides to new values instead of jumping.");
+	HCheck("Damage trail", "trail", "What a hit took lingers a moment, then drains away.");
+	HStep("Warn below", "lowAt", 5, 0, 80, function(v) return v > 0 and string.format("%d%%", v) or "Off"; end);
+
+	Section(g, "Mana");
+	HCheck("Show mana", "power", "Or rage, or energy: a thin bar under your health.");
+	HStep("Mana height", "powerHeight", 1, 1, 20, Px, Yes("power"));
+
+	Section(g, "Level");
+	HCheck("Show level", "level", "Your level in this run, by the bar.");
+	HChoice("Level at", "levelPos", { { "left", "Left", 50 }, { "inside", "Inside", 60 }, { "above", "Above", 56 } }, Yes("level"));
+	HStep("Level size", "levelSize", 1, 7, 24, Px, Yes("level"));
+	HColor("Level colour", "levelRGB", Yes("level"));
+
+	tab = "shields";
+	Section(g, "Shields");
+	HCheck("Show shields", "shield", "Laid over your health: past 100% another layer goes over the first.");
+	HChoice("Shows", "shieldStyle", { { "amount", "How much", 80 }, { "marker", "That you have one", 130 } }, Yes("shield"));
+	local function Amount() return S().shield and S().shieldStyle ~= "marker"; end
+	HChoice("Fills from", "shieldFrom", { { "left", "Left", 50 }, { "right", "Right", 50 } }, Amount);
+	HStep("Mark size", "shieldMark", 5, 5, 100, function(v) return string.format("%d%% of the bar", v); end,
+		function() return S().shield and S().shieldStyle == "marker"; end);
+	HChoice("Shield look", "shieldLook", { { "energy", "Energy", 70 }, { "flat", "Flat", 60 } }, Yes("shield"));
+	HCheck("Light sweep", "shieldSheen", "A soft light runs across it now and then.",
+		function() return S().shield and S().shieldLook == "energy"; end);
+	HColor("First layer", "shield1", Yes("shield"));
+	HColor("Second layer", "shield2", Amount);
+	HColor("Third layer", "shield3", Amount);
+	HStep("Shield opacity", "shieldAlpha", 0.05, 0.1, 1, Pct, Yes("shield"));
+	HCheck("Shield number", "shieldText", "How much it holds, at the bar's end.", Yes("shield"));
+	HCheck("Hits and breaks", "shieldFx", "A flicker when it's hit, a flash when it breaks.", Yes("shield"));
+	HCheck("Bell shield", "bell", "A priest's Mythic set's bell shield: a gold band along the bar's lower part, as the game's own frame shows it.", Yes("shield"));
+	HColor("Bell colour", "bellRGB", function() return S().shield and S().bell; end);
+
+	tab = "icons";
+	Section(g, "Icons");
+	HCheck("Skills", "skills", "Your spells, with their cooldowns from the game's spell list.");
+	HCheck("Only on cooldown", "skillsCooling", "A skill shows from its cast until it's ready again.", Yes("skills"));
+	HCheck("Jewelry", "jewelry", "What you wear, with its own clock where it has one.");
+	HCheck("Buffs", "buffs", "What's on you, with the time left.");
+	HStep("Most buffs", "buffsMax", 1, 1, 24, Count, Yes("buffs"));
+	HChoice("Side", "iconSide", { { "below", "Below", 60 }, { "above", "Above", 60 } });
+	HChoice("Rows", "iconRows", { { "each", "A row each", 90 }, { "one", "All in one", 90 } });
+	HChoice("Line up", "iconAlign", { { "left", "Left", 50 }, { "center", "Middle", 60 }, { "right", "Right", 50 } });
+	HStep("Icon size", "iconSize", 1, 10, 64, Px);
+	HStep("Gap", "iconGap", 1, 0, 20, Px);
+	HCheck("Cooldowns", "cooldowns", "When each comes back, on its icon. Off: just what you have.");
+	HCheck("Cooldown shade", "sweep", "Dark over what's left of a cooldown.", Yes("cooldowns"));
+	HCheck("Seconds left", "timers", nil, Yes("cooldowns"));
+	HCheck("Glow when ready", "glow", nil, Yes("cooldowns"));
+	HCheck("Grey while waiting", "grey", "A skill on cooldown in grey.", Yes("cooldowns"));
+
+	-- which icons, class by class: pick a class and a group, and everything it can hold is listed
+	local CLASSES = { "warrior", "paladin", "hunter", "rogue", "priest", "shaman", "mage", "warlock", "druid",
+		"deathknight", "monk", "demonhunter" };
+	local NAMES = { warrior = "Warrior", paladin = "Paladin", hunter = "Hunter", rogue = "Rogue", priest = "Priest", shaman = "Shaman",
+		mage = "Mage", warlock = "Warlock", druid = "Druid", deathknight = "Death Knight", monk = "Monk", demonhunter = "Demon Hunter" };
+	local GROUPS = { { "skills", "Skills", 56 }, { "jewelry", "Jewelry", 64 }, { "buffs", "Buffs", 50 } };
+	-- (this game's jewelry has 78 different icons; and up to 40 more that have been on your bar)
+	local ROWS = 120;
+	local function Class() return ui.barClass or HB.Class() or "warrior"; end
+	local function Group() return ui.barGroup or "skills"; end
+	local function Items() return HB.Choices(Class(), Group()); end
+	local function IsOff(it) return it.e ~= nil and it.e.off == true; end
+	local function All(off)
+		local items = Items();
+		for i = 1, getn(items) do
+			HB.SetChoice(Class(), Group(), items[i], off);
+		end
+		Done();
+	end
+	Section(g, "Which icons");
+	Choice(g, "Of", On(), GROUPS, Group, function(v) ui.barGroup = v; end);
+	local classItems = {};
+	for i = 1, getn(CLASSES) do
+		table.insert(classItems, { CLASSES[i], NAMES[CLASSES[i]] });
+	end
+	local classRow = ListDrop(g, "Class", On(function() return Group() == "skills"; end), function() return classItems; end,
+		Class, function(v) ui.barClass = v; end);
+	ui.heroClassRow = classRow;
+	Text(g, "", On(), function()
+		local items, on = Items(), 0;
+		for i = 1, getn(items) do
+			if not IsOff(items[i]) then
+				on = on + 1;
+			end
+		end
+		if getn(items) == 0 then
+			return "Nothing yet: what shows on your bar is listed here.";
+		end
+		return string.format("%d of %d shown", on, getn(items));
+	end);
+	Actions(g, "All of them", On(), { { "Show all", function() All(nil); end }, { "Hide all", function() All(true); end } });
+	ui.heroPickRows = {};
+	for i = 1, ROWS do
+		local index = i;
+		local row = Row(g, "", On(function() return Items()[index] ~= nil; end));
+		local b = Button(row, "", 16, 16, function()
+			local it = Items()[index];
+			if it then
+				HB.SetChoice(Class(), Group(), it, not IsOff(it));
+				Done();
+			end
+		end);
+		b:SetPoint("LEFT", row, "LEFT", CX, 0);
+		local mark = Piece(b:CreateTexture(nil, "OVERLAY"));
+		mark:SetVertexColor(0.75, 0.55, 1, 1);
+		mark:SetWidth(8);
+		mark:SetHeight(8);
+		mark:SetPoint("CENTER", b, "CENTER", 0, 0);
+		local icon = row:CreateTexture(nil, "ARTWORK");
+		icon:SetWidth(16);
+		icon:SetHeight(16);
+		icon:SetPoint("LEFT", row, "LEFT", CX + 24, 0);
+		local name = Label(row, "");
+		name:SetPoint("LEFT", row, "LEFT", CX + 46, 0);
+		row.box, row.mark, row.icon, row.name = b, mark, icon, name;
+		table.insert(ui.heroPickRows, row);
+		table.insert(g.refreshers, function()
+			local it = Items()[index];
+			if not it then
+				return;
+			end
+			local off = IsOff(it);
+			if off then
+				mark:Hide();
+			else
+				mark:Show();
+			end
+			icon:SetTexture(it.icon);
+			icon:SetVertexColor(1, 1, 1, off and 0.35 or 1);
+			name:SetText(it.name);
+			name:SetTextColor(off and 0.5 or 0.9, off and 0.5 or 0.9, off and 0.55 or 0.9);
+		end);
+	end
+	-- something new on the bar while this is open: listed at once
+	local seen = HB.seenV;
+	table.insert(g.live, function()
+		if HB.seenV ~= seen then
+			seen = HB.seenV;
+			Refresh();
+		end
+	end);
+	tab = nil;
+	BuildTargetBar(g);
+	Scrolls(g, -(H - TOP - 10 - 10), 6);
+	table.insert(g.refreshers, function() Layout(g); end);
 end
 
 local function BuildArena()
@@ -3123,6 +3656,9 @@ local function Build()
 	BuildArena();
 	BuildBosses();
 	BuildMeter();
+	if LW.heroBar then
+		BuildHeroBar();
+	end
 	BuildSounds();
 	BuildIcons();
 	-- the texts that change on their own, four times a second
@@ -3141,6 +3677,7 @@ function O.Live()
 	local live = (page == "general" and ui.general.live) or (page == "all" and ui.all.live)
 		or (page == "guardians" and ui.guardians.live) or (page == "arena" and ui.arena.live)
 		or (page == "bosses" and ui.bosses.live)
+		or (page == "herobar" and ui.herobar and ui.herobar.live)
 		or (page == "meter" and ui.meter.live) or (page == "sounds" and ui.sounds.live)
 		or (page == "icons" and ui.icons.live)
 		or (selected and ui.panel.live) or {};
@@ -3158,6 +3695,7 @@ local HEADINGS = {
 	guardians = { ICONS.guardians, "Guardians", "The spawn timers, the next guardian's timer, the pointer, its marks and the arrival line." },
 	arena = { ICONS.arena, "Arena", "The goblin and teleport portals, the treasury goblins, rift orbs, chests, and the out-of-reach countdown." },
 	bosses = { ICONS.bosses, "Bosses", "Marks for one boss's mechanics, like the Lich King's Frostfall." },
+	herobar = { ICONS.herobar, "Hero bar", "Your health, shields, mana, level and icons as a bar of your own; the game's frames it can hide." },
 	meter = { ICONS.meter, "Damage meter", "The damage log, the meter window and the splits window." },
 	sounds = { ICONS.sounds, "Sounds", "A sound of your own for any skill, every class's, played as it goes off." },
 	icons = { ICONS.icons, "GhettoAuras", "Icons on the screen for your skills' and racials' cooldowns and durations." },

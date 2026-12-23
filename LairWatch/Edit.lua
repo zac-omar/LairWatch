@@ -202,6 +202,20 @@ function ED.Elements()
 			save = Pos("reachPos"), place = RC.Place, w0 = 320, h0 = 40,
 			size = { key = "reachSize", lo = 12, hi = 48, step = 1 } });
 	end
+	if LW.heroBar and LW.heroBar.S() then
+		local HB = LW.heroBar;
+		local hs = HB.S();
+		-- (only where you put it: over or under your hero it goes with you)
+		Add({ key = "herobar", label = "Hero bar", frame = HB.Make(), on = hs.on and hs.anchor == "screen" or false,
+			save = HB.SavePlace, place = HB.PlaceNow, w0 = tonumber(hs.width) or 230, h0 = tonumber(hs.height) or 16 });
+	end
+	if LW.targetBar and LW.targetBar.S() then
+		local TB = LW.targetBar;
+		local ts = TB.S();
+		-- (only where you put it: beside the hero bar it goes with the bar)
+		Add({ key = "targetbar", label = "Target bar", frame = TB.Make(), on = ts.on and ts.anchor == "screen" or false,
+			save = TB.SavePlace, place = TB.PlaceNow, w0 = tonumber(ts.width) or 200, h0 = tonumber(ts.height) or 14 });
+	end
 	if LW.icons and LW.icons.List then
 		local IC = LW.icons;
 		local list = IC.List() or {};

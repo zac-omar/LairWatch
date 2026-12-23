@@ -29,7 +29,7 @@ local sqrt, sin, cos, atan2, abs, min, max, floor, ceil = math.sqrt, math.sin, m
 	math.min, math.max, math.floor, math.ceil;
 local PI = math.pi;
 
-LW.VERSION = "1.28.08";
+LW.VERSION = "1.29";
 
 -- How far a new guardian's spot must be from the hero and from every lair held (tick_lairs' 50.0).
 local SPACING = 50;
@@ -2052,6 +2052,10 @@ local function Help()
 	Print("  again — restart the run (ends it as a loss and starts it over); a key for it is in Key Bindings > Lair Watch");
 	Print("  edit — edit mode: a grid, and a box over each frame to move it, resize the windows from their corner; Done or Esc leaves it");
 	Print("  pull — the out-of-reach countdown: the time it uses, and how long your pulls took");
+	Print(string.format("  bar [lock | unlock | test | reset | shield] — the hero bar %s; what — the frame under the mouse, and what the hero bar hides",
+		OnOff(LW.heroBar and LW.heroBar.S() and LW.heroBar.S().on)));
+	Print(string.format("  target [lock | unlock | test | reset] — the target bar %s",
+		OnOff(LW.targetBar and LW.targetBar.S() and LW.targetBar.S().on)));
 	Print("  frostfall [list | <number>] — the Lich King's last Frostfall in full: the banner, the game's telegraph lines, blasts and casts, and where it was marked, with their times");
 end
 
@@ -2294,6 +2298,18 @@ SlashCmdList["LAIRWATCH"] = function(msg)
 	elseif cmd == "edit" then
 		if LW.edit then
 			LW.edit.Slash(arg, Print);
+		end
+	elseif cmd == "bar" then
+		if LW.heroBar then
+			LW.heroBar.Slash(arg, Print);
+		end
+	elseif cmd == "target" then
+		if LW.targetBar then
+			LW.targetBar.Slash(arg, Print);
+		end
+	elseif cmd == "what" then
+		if LW.heroBar then
+			LW.heroBar.What(Print);
 		end
 	elseif cmd == "frostfall" then
 		if LW.frostfall then
