@@ -56,6 +56,9 @@ local ICONS = {
 	general = "Interface\\Icons\\INV_Misc_Gear_01",
 	all = "Interface\\Icons\\Spell_Holy_HolyNova",
 	guardians = "Interface\\Icons\\INV_Misc_PocketWatch_01",
+	arena = "Interface\\Icons\\INV_Misc_Coin_02",
+	bosses = "Interface\\Icons\\INV_Misc_Bone_HumanSkull_01",
+	meter = "Interface\\Icons\\Ability_DualWield",
 	sounds = "Interface\\Icons\\INV_Misc_Drum_02",
 	icons = "Interface\\Icons\\Spell_Holy_BorrowedTime",
 	class = "Interface\\Icons\\INV_Misc_QuestionMark",
@@ -588,6 +591,80 @@ local function Choice(panel, label, when, choices, get, set, key)
 	return row;
 end
 
+-- A dropdown of the 8 raid icons: a button with the chosen icon and its name; a click opens the list
+-- under it (each icon with its name), a pick sets it and closes the list. A click on the button again,
+-- or the page going away, closes it too.
+O.RAID_ICONS = { "Star", "Circle", "Diamond", "Triangle", "Moon", "Square", "Cross", "Skull" };
+local function RaidIconPath(i)
+	return "Interface\\TargetingFrame\\UI-RaidTargetingIcon_" .. tostring(i);
+end
+local function IconDrop(panel, label, when, get, set, key)
+	local row = Row(panel, label, when, 24);
+	local drop = Button(row, "", 150, 22, nil);
+	drop:SetPoint("LEFT", row, "LEFT", CX, 0);
+	drop.icon = drop:CreateTexture(nil, "ARTWORK");
+	drop.icon:SetWidth(16);
+	drop.icon:SetHeight(16);
+	drop.icon:SetPoint("LEFT", drop, "LEFT", 6, 0);
+	drop.text:ClearAllPoints();
+	drop.text:SetPoint("LEFT", drop, "LEFT", 28, 0);
+	drop.arrow = Label(drop, "v");
+	drop.arrow:SetTextColor(0.7, 0.7, 0.75);
+	drop.arrow:SetPoint("RIGHT", drop, "RIGHT", -8, 0);
+	local list = CreateFrame("Frame", nil, drop);
+	list:SetBackdrop(FLAT);
+	list:SetBackdropColor(0.06, 0.06, 0.09, 0.98);
+	list:SetBackdropBorderColor(0.75, 0.55, 1, 1);
+	list:SetFrameStrata("FULLSCREEN_DIALOG");
+	list:SetWidth(150);
+	list:SetHeight(8 * 20 + 6);
+	list:SetPoint("TOPLEFT", drop, "BOTTOMLEFT", 0, -2);
+	list:Hide();
+	local items = {};
+	for i = 1, 8 do
+		local index = i;
+		local b = Button(list, "", 144, 20, function()
+			set(index);
+			list:Hide();
+			Done();
+		end);
+		b:SetBackdropColor(0, 0, 0, 0);
+		b:SetBackdropBorderColor(0, 0, 0, 0);
+		b:SetPoint("TOPLEFT", list, "TOPLEFT", 3, -3 - (i - 1) * 20);
+		b.icon = b:CreateTexture(nil, "ARTWORK");
+		b.icon:SetTexture(RaidIconPath(i));
+		b.icon:SetWidth(16);
+		b.icon:SetHeight(16);
+		b.icon:SetPoint("LEFT", b, "LEFT", 4, 0);
+		b.text:SetText(O.RAID_ICONS[i]);
+		b.text:ClearAllPoints();
+		b.text:SetPoint("LEFT", b, "LEFT", 26, 0);
+		b.value = i;
+		items[i] = b;
+	end
+	drop:SetScript("OnClick", function()
+		if list:IsShown() then
+			list:Hide();
+		else
+			list:Show();
+		end
+	end);
+	row:SetScript("OnHide", function()
+		list:Hide();
+	end);
+	row.drop, row.list, row.items, row.key, row.get = drop, list, items, key, get;
+	table.insert(panel.refreshers, function()
+		local v = max(1, min(8, floor(tonumber(get()) or 8)));
+		drop.icon:SetTexture(RaidIconPath(v));
+		drop.text:SetText(O.RAID_ICONS[v]);
+		for i = 1, 8 do
+			SetActive(items[i], i == v);
+		end
+	end);
+	return row;
+end
+O.IconDrop = IconDrop;
+
 -- A number with - and + (shift: five steps), the mouse wheel over the row too. A click on the
 -- number opens a box to type it in, any value from lo to hi (it takes effect as you type; Enter or a
 -- click away keeps it, Escape puts the old one back).
@@ -818,11 +895,30 @@ local function CChoice(panel, label, key, choices, when)
 	return Choice(panel, label, when, choices, CGet(key), CSet(key), key);
 end
 -- one of LairWatch's colours (LW.COLOR, the saved tables): a swatch row, listed for the tests
+local function CIcon(panel, label, key, when)
+	return IconDrop(panel, label, when, CGet(key), CSet(key), key);
+end
 local function CColor(panel, label, key)
 	local row = Color(panel, label, nil, function() return LW.COLOR[key]; end, function() return LW.COLOR_DEFAULTS[key]; end, nil, key);
 	table.insert(O.swatches, row);
+	panel.colours = panel.colours or {};
+	table.insert(panel.colours, key);
 	return row;
 end
+-- A page's last section: its colours back as they came (only the ones on that page).
+local function PageColours(panel)
+	Section(panel, "Colours");
+	Actions(panel, "Defaults", nil, { { "Every colour on this page back as it came", function()
+		for _, k in ipairs(panel.colours or {}) do
+			local c, d = LW.COLOR[k], LW.COLOR_DEFAULTS[k];
+			if c and d then
+				c[1], c[2], c[3] = d[1], d[2], d[3];
+			end
+		end
+		Done();
+	end } });
+end
+O.PageColours = PageColours;
 
 -- ─── the telegraphs: what each page lists ────────────────────────────────────────────────────
 
@@ -893,15 +989,20 @@ local function Many(d) return d.shape == "ground" or d.shape == "burst"; end
 
 -- ─── the tabs down the left side ─────────────────────────────────────────────────────────────
 
+-- Lair Watch's own pages, in the order their tabs stand; the telegraphs' come after them
+local NAV_PAGES = { "general", "guardians", "arena", "bosses", "meter", "icons", "sounds" };
+O.NAV_PAGES = NAV_PAGES;
+local TAB_STEP = 24;  -- a tab and the gap under it (all of them fit above the version line)
+
 local function Tab(id, icon, text)
 	local b = CreateFrame("Button", nil, ui.nav);
 	b:SetWidth(NAV_W - 12);
-	b:SetHeight(26);
+	b:SetHeight(TAB_STEP - 2);
 	b:SetBackdrop(FLAT);
 	b.icon = b:CreateTexture(nil, "ARTWORK");
 	b.icon:SetTexture(icon);
-	b.icon:SetWidth(20);
-	b.icon:SetHeight(20);
+	b.icon:SetWidth(18);
+	b.icon:SetHeight(18);
 	b.icon:SetPoint("LEFT", b, "LEFT", 7, 0);
 	b.text = Label(b, text, "GameFontHighlight");
 	b.text:SetPoint("LEFT", b, "LEFT", 33, 0);
@@ -967,12 +1068,16 @@ local function BuildNav()
 	ui.nav:SetPoint("TOPLEFT", win, "TOPLEFT", 10, -52);
 	ui.nav:SetPoint("BOTTOMLEFT", win, "BOTTOMLEFT", 10, 10);
 	ui.tabs = {};
+	-- Lair Watch's own pages first, then the telegraphs: All telegraphs and each class
 	Tab("general", ICONS.general, "General");
-	Tab("all", ICONS.all, "All telegraphs");
 	Tab("guardians", ICONS.guardians, "Guardians");
-	Tab("sounds", ICONS.sounds, "Sounds");
+	Tab("arena", ICONS.arena, "Arena");
+	Tab("bosses", ICONS.bosses, "Bosses");
+	Tab("meter", ICONS.meter, "Damage meter");
 	Tab("icons", ICONS.icons, "GhettoAuras");
-	ui.classHead = Label(ui.nav, "CLASSES", "GameFontNormalSmall");
+	Tab("sounds", ICONS.sounds, "Sounds");
+	ui.classHead = Label(ui.nav, "TELEGRAPHS", "GameFontNormalSmall");
+	Tab("all", ICONS.all, "All telegraphs");
 	for i = 1, getn(CLASSES) do
 		local class = CLASSES[i];
 		local b = Tab(class, ClassIcon(class), CLASS_NAMES[class]);
@@ -1001,25 +1106,24 @@ local function BuildNav()
 			b.tag:SetText(b.page == myClass and "you" or "");
 		end
 		v:SetText("Version " .. (LW.VERSION or "?"));
-		byPage.general:ClearAllPoints();
-		byPage.general:SetPoint("TOPLEFT", ui.nav, "TOPLEFT", 6, -6);
-		byPage.all:ClearAllPoints();
-		byPage.all:SetPoint("TOPLEFT", ui.nav, "TOPLEFT", 6, -36);
-		byPage.guardians:ClearAllPoints();
-		byPage.guardians:SetPoint("TOPLEFT", ui.nav, "TOPLEFT", 6, -66);
-		byPage.sounds:ClearAllPoints();
-		byPage.sounds:SetPoint("TOPLEFT", ui.nav, "TOPLEFT", 6, -96);
-		byPage.icons:ClearAllPoints();
-		byPage.icons:SetPoint("TOPLEFT", ui.nav, "TOPLEFT", 6, -126);
+		local y = -6;
+		for _, id in ipairs(NAV_PAGES) do
+			byPage[id]:ClearAllPoints();
+			byPage[id]:SetPoint("TOPLEFT", ui.nav, "TOPLEFT", 6, y);
+			y = y - TAB_STEP;
+		end
 		ui.classHead:ClearAllPoints();
-		ui.classHead:SetPoint("TOPLEFT", ui.nav, "TOPLEFT", 12, -160);
-		local y = -174;
+		ui.classHead:SetPoint("TOPLEFT", ui.nav, "TOPLEFT", 12, y - 4);
+		y = y - 18;
+		byPage.all:ClearAllPoints();
+		byPage.all:SetPoint("TOPLEFT", ui.nav, "TOPLEFT", 6, y);
+		y = y - TAB_STEP;
 		local classes = ClassOrder();
 		for i = 1, getn(classes) do
 			local b = byPage[classes[i]];
 			b:ClearAllPoints();
 			b:SetPoint("TOPLEFT", ui.nav, "TOPLEFT", 6, y);
-			y = y - 28;
+			y = y - TAB_STEP;
 		end
 	end);
 end
@@ -1737,6 +1841,39 @@ local function BuildGeneral()
 	CCheck(g, "Snap", "editSnap", "Boxes snap to the grid's lines, the screen's middle and edges, and each other");
 	CStep(g, "Grid size", "editGridSize", 8, 16, 128, function(v) return string.format("%d", v); end);
 
+	Section(g, "Drawing");
+	CStep(g, "Opacity", "alpha", 0.05, 0.1, 1, Pct);
+	CStep(g, "Line width", "width", 0.5, 1, 8, Px);
+	CStep(g, "Draw distance", "view", 10, 40, 400, Yd);
+	Text(g, "Now", nil, Cost);
+	Text(g, "", nil, function()
+		return "What the drawing takes each frame. /lairs perf prints it over a stretch of play.";
+	end, 30, true);
+
+	-- the outline round the mouse cursor (Cursor.lua)
+	Section(g, "Cursor");
+	Text(g, "", nil, function()
+		return "Game puts one of the game's own cursors in place of the pointer: pick it by sight with Choose. The game sets"
+			.. " its cursor back often, so LairWatch sets it again each frame. Outline draws a white outline with a black edge"
+			.. " beneath the real pointer instead: it trails a little when the mouse moves fast, and Size and the nudges line it"
+			.. " up. Your own cursor picture can't be swapped in: the game only takes its own cursor files.";
+	end, 58, true);
+	local function CurOn() return Cfg().cursor; end
+	local function CurGame() local c = Cfg(); return c.cursor and c.cursorMode == "game"; end
+	local function CurUnder() local c = Cfg(); return c.cursor and c.cursorMode == "under"; end
+	CCheck(g, "Cursor", "cursor", "A cursor of your choice in place of the pointer, or an outline round it");
+	CChoice(g, "How", "cursorMode", { { "game", "Game cursor", 100 }, { "under", "Outline", 80 } }, CurOn);
+	CursorRow(g, CurGame);
+	CCheck(g, "Keep the game's other cursors", "cursorKeep",
+		"The game's own cursor over a unit, while a spell waits for a target, and while you hold something", CurGame);
+	CChoice(g, "Picture", "cursorShape", { { "outline", "Outline", 70 }, { "whole", "Whole", 60 } }, CurUnder);
+	CStep(g, "Size", "cursorSize", 1, 16, 128, Px, CurUnder);
+	CStep(g, "Nudge right", "cursorX", 1, -32, 32, Px, CurUnder);
+	CStep(g, "Nudge down", "cursorY", 1, -32, 32, Px, CurUnder);
+	CStep(g, "Opacity", "cursorAlpha", 0.05, 0.1, 1, Pct, CurUnder);
+	CCheck(g, "Hide while turning", "cursorTurn", "Hidden while you turn the camera with a mouse button", CurUnder);
+	CColor(g, "Outline tint", "cursorTint");
+
 	-- the buttons that flip the game's own settings (Toggles.lua)
 	Section(g, "Minimap toggles");
 	local function MmOn() return Cfg().mmButtons; end
@@ -1762,92 +1899,6 @@ local function BuildGeneral()
 	CCheck(g, "Labels", "mmLabels", "FX and 123 written on them", MmOn);
 	CCheck(g, "Tooltips", "mmTips", "What each one does, and whether it's on", MmOn);
 	CCheck(g, "Lock", "mmLock", "No moving them by dragging", MmOn);
-
-	Section(g, "Drawing");
-	CStep(g, "Opacity", "alpha", 0.05, 0.1, 1, Pct);
-	CStep(g, "Line width", "width", 0.5, 1, 8, Px);
-	CStep(g, "Draw distance", "view", 10, 40, 400, Yd);
-	Text(g, "Now", nil, Cost);
-	Text(g, "", nil, function()
-		return "What the drawing takes each frame. /lairs perf prints it over a stretch of play.";
-	end, 30, true);
-
-	-- the damage log (Collect.lua)
-	Section(g, "Damage log");
-	Text(g, "", nil, function()
-		return "Every run's damage, healing, skills, hits, bosses, targets, build and the game's own lines, kept in LairWatch's"
-			.. " saved file. After a /reload or logging out, load WTF\\Account\\(your account)\\SavedVariables\\LairWatch.lua"
-			.. " into the LairWatch damage log page. /lairs dps shows what this run has so far.";
-	end, 44, true);
-	CCheck(g, "Record runs", "dpsCollect", "Keep each run in the saved file for the damage log page");
-	local function DL() return Cfg().dpsCollect; end
-	CStep(g, "Runs kept", "dpsRuns", 5, 5, 200, function(v) return string.format("%d", v); end, DL);
-	CCheck(g, "Game's own lines", "dpsJournal", "Keep the game's lines of each run too, word for word, for anything not worked out yet", DL);
-	CCheck(g, "Every hit", "dpsHits", "Keep every hit too, with buffs, debuffs, casts and blows taken, for the page's filters", DL);
-	CStep(g, "For the newest", "dpsJournalRuns", 1, 1, 20, function(v) return string.format(v == 1 and "%d run" or "%d runs", v); end,
-		function() return Cfg().dpsCollect and (Cfg().dpsJournal or Cfg().dpsHits); end);
-	Actions(g, "Clear", DL, { { "Forget every recorded run", function()
-		if LW.collect then
-			LW.collect.Clear();
-		end
-	end } });
-
-	-- the "enemies cannot reach you" warning (Reach.lua)
-	Section(g, "Out of reach");
-	Text(g, "", nil, function()
-		return "When the game warns that the enemies can't reach you, a countdown to when it pulls you back (or down)."
-			.. " The game pulls you 3 seconds of play after the warning (a pause holds it), so it counts down from 3."
-			.. " /lairs pull tells how long your pulls took.";
-	end, 44, true);
-	CCheck(g, "Countdown", "reachTimer", "A countdown to the pull while the warning stands");
-	local function RT() return Cfg().reachTimer; end
-	CStep(g, "Pull after", "reachSecs", 0.5, 0, 30, function(v) return v <= 0 and "the game's 3 s" or string.format("%g s", v); end, RT);
-	CStep(g, "Type size", "reachSize", 1, 12, 48, function(v) return string.format("%d", v); end, RT);
-
-	-- the meter window (Meter.lua)
-	Section(g, "Damage meter");
-	CCheck(g, "Meter window", "meterShow", "Damage, boss fights, healing and damage taken, from the damage log (/lairs meter)", DL);
-	local function MW() return Cfg().dpsCollect and Cfg().meterShow; end
-	CCheck(g, "Lock it", "meterLocked", "Can't be dragged (/lairs meter lock, /lairs meter unlock)", MW);
-	CCheck(g, "Border", "meterBorder", "The border round the window", MW);
-	CChoice(g, "Opens on", "meterTab", { { "damage", "Damage", 60 }, { "bosses", "Bosses", 55 }, { "healing", "Healing", 55 }, { "taken", "Taken", 50 } }, MW);
-	CStep(g, "Lines", "meterRows", 1, 3, 20, function(v) return string.format("%d", v); end, MW);
-	CStep(g, "Width", "meterWidth", 10, 220, 600, function(v) return string.format("%d", v); end, MW);
-
-	-- the splits window (Splits.lua)
-	Section(g, "Splits window");
-	CCheck(g, "Splits window", "splitsShow", "Each boss's kill time against your best run, there from the start of the run (/lairs splits)", DL);
-	local function SW() return Cfg().dpsCollect and Cfg().splitsShow; end
-	CCheck(g, "Lock it", "splitsLocked", "Can't be dragged (/lairs splits lock, /lairs splits unlock)", SW);
-	CCheck(g, "Border", "splitsBorder", "The border round the window", SW);
-	CStep(g, "Lines", "splitsRows", 1, 3, 20, function(v) return string.format("%d", v); end, SW);
-	CStep(g, "Width", "splitsWidth", 10, 160, 500, function(v) return string.format("%d", v); end, SW);
-	CStep(g, "Size", "splitsScale", 0.05, 0.5, 2, function(v) return string.format("%d%%", floor(v * 100 + 0.5)); end, SW);
-	CStep(g, "Size", "meterScale", 0.05, 0.5, 2, function(v) return string.format("%d%%", floor(v * 100 + 0.5)); end, MW);
-
-	-- the outline round the mouse cursor (Cursor.lua)
-	Section(g, "Cursor");
-	Text(g, "", nil, function()
-		return "Game puts one of the game's own cursors in place of the pointer: pick it by sight with Choose. The game sets"
-			.. " its cursor back often, so LairWatch sets it again each frame. Outline draws a white outline with a black edge"
-			.. " beneath the real pointer instead: it trails a little when the mouse moves fast, and Size and the nudges line it"
-			.. " up. Your own cursor picture can't be swapped in: the game only takes its own cursor files.";
-	end, 58, true);
-	local function CurOn() return Cfg().cursor; end
-	local function CurGame() local c = Cfg(); return c.cursor and c.cursorMode == "game"; end
-	local function CurUnder() local c = Cfg(); return c.cursor and c.cursorMode == "under"; end
-	CCheck(g, "Cursor", "cursor", "A cursor of your choice in place of the pointer, or an outline round it");
-	CChoice(g, "How", "cursorMode", { { "game", "Game cursor", 100 }, { "under", "Outline", 80 } }, CurOn);
-	CursorRow(g, CurGame);
-	CCheck(g, "Keep the game's other cursors", "cursorKeep",
-		"The game's own cursor over a unit, while a spell waits for a target, and while you hold something", CurGame);
-	CChoice(g, "Picture", "cursorShape", { { "outline", "Outline", 70 }, { "whole", "Whole", 60 } }, CurUnder);
-	CStep(g, "Size", "cursorSize", 1, 16, 128, Px, CurUnder);
-	CStep(g, "Nudge right", "cursorX", 1, -32, 32, Px, CurUnder);
-	CStep(g, "Nudge down", "cursorY", 1, -32, 32, Px, CurUnder);
-	CStep(g, "Opacity", "cursorAlpha", 0.05, 0.1, 1, Pct, CurUnder);
-	CCheck(g, "Hide while turning", "cursorTurn", "Hidden while you turn the camera with a mouse button", CurUnder);
-	CColor(g, "Outline tint", "cursorTint");
 
 	Section(g, "Try it");
 	Actions(g, "Preview", nil, { { "Made-up lairs round you (45 sec)", function()
@@ -2122,6 +2173,91 @@ local function BuildGuardians()
 		end
 	end) } });
 
+	-- the next guardian's marks on the ground (off by default, and not turned on by any all-on button)
+	Section(g, "Next guardian marks");
+	CCheck(g, "Where it comes", "band", "A mark where it will (or may) come");
+	CStep(g, "Shown from", "bandSoon", 5, 5, 180, function(v) return string.format("%d sec before", v); end);
+	CCheck(g, "Best spot", "best", "Where to stand for it to come nearest");
+	CCheck(g, "Labels", "text", "Each mark's name and countdown");
+	CCheck(g, "Explain them", "markExplain", "Under the label: how far it comes and why", function() return Cfg().text; end);
+	CChoice(g, "Ring look", "markLook", { { "soft", "Soft", 70 }, { "sharp", "Sharp", 70 } });
+	CCheck(g, "Edge arrows", "predArrow", "An arrow to a mark off the screen");
+	CCheck(g, "Lair ring arcs", "arcs", "The lair ring, lit where it may come");
+	CColor(g, "Best spot", "wait");
+	Actions(g, "Learned", nil, { { "Forget the lair spots learned", function()
+		local _, db = LW.Settings();
+		if db then
+			db.spots = {};
+			LW.Print("forgot where lairs have come in every arena.");
+		end
+	end } });
+
+	-- the arrival line (off by default, and not turned on by any all-on button)
+	Section(g, "Arrival line");
+	CCheck(g, "Line on the ground", "path", "Dots from you to a guardian that has just come");
+	CCheck(g, "Edge arrow", "arrow", "An arrow to it while it's off the screen");
+	CStep(g, "Shown for", "pathTime", 1, 3, 60, function(v) return string.format("%d sec at most", v); end);
+	CStep(g, "Gone within", "pathStopYd", 1, 5, 80, Yd);
+	CStep(g, "Dot spacing", "pathGap", 0.5, 1, 10, Yd);
+	CStep(g, "Dot size", "pathSize", 0.05, 0.2, 2, Yd);
+	CColor(g, "Colour", "path");
+
+	PageColours(g);
+	Text(g, "", nil, function()
+		return "The rings round the guardians are shelved for now; their settings are kept for when they come back.";
+	end, 30, true);
+
+	Scrolls(g, -(H - TOP - 10 - 10), 6);
+	table.insert(g.refreshers, function() Layout(g); end);
+end
+
+-- ─── the Arena page: what turns up in a run (portals, goblins, orbs, chests) and the pull back ──
+
+-- Bosses: what's for one boss's mechanics (the Lich King's Frostfall first; more to come here).
+local function BuildBosses()
+	local g = Page("bosses");
+	ui.bosses = g;
+	-- the Lich King's Frostfall (Frostfall.lua)
+	Section(g, "Lich King's Frostfall");
+	Text(g, "", nil, function()
+		return "On the Frozen Throne, each Frostfall meteor's spot marked so you see it from anywhere on the platform: a raid icon"
+			.. " over it, a shaft of light up into the sky, the time to its impact, and an arrow at the screen's edge while it's off the"
+			.. " screen. The spots and times come from the game's own telegraphs; the marks go when the boss dies."
+			.. " /lairs frostfall shows the last ones.";
+	end, 44, true);
+	CCheck(g, "Mark them", "frostfall", "Each Frostfall meteor's spot (Double Frostfall: both, the next one brighter)");
+	local function FFon() return Cfg().frostfall; end
+	CCheck(g, "Raid icon", "frostfallIcon", "Over each spot", FFon);
+	CIcon(g, "Which icon", "frostfallIconWhich", function() return Cfg().frostfall and Cfg().frostfallIcon; end);
+	CStep(g, "Icon size", "frostfallIconSize", 2, 12, 64, function(v) return string.format("%d", v); end,
+		function() return Cfg().frostfall and Cfg().frostfallIcon; end);
+	CCheck(g, "Light shaft", "frostfallBeam", "A shaft of light from each spot up into the sky", FFon);
+	CStep(g, "Shaft width", "frostfallBeamWidth", 1, 2, 16, Yd, function() return Cfg().frostfall and Cfg().frostfallBeam; end);
+	CCheck(g, "Timer", "frostfallTimer", "The seconds to each impact, under its icon", FFon);
+	CStep(g, "Text size", "frostfallTextSize", 1, 10, 40, function(v) return string.format("%d", v); end,
+		function() return Cfg().frostfall and Cfg().frostfallTimer; end);
+	CCheck(g, "Edge arrow", "frostfallArrow", "An arrow at the screen's edge to a spot off it", FFon);
+	CColor(g, "Colour", "frostfall");
+
+	PageColours(g);
+	Scrolls(g, -(H - TOP - 10 - 10), 6);
+end
+
+local function BuildArena()
+	local g = Page("arena");
+	ui.arena = g;
+	local function Put(key, place)
+		return function()
+			local _, db = LW.Settings();
+			if db then
+				db[key] = nil;
+				if place then
+					place();
+				end
+			end
+		end;
+	end
+
 	-- the goblin portal (Portals.lua)
 	Section(g, "Goblin portal");
 	Text(g, "", nil, function()
@@ -2154,6 +2290,21 @@ local function BuildGuardians()
 		end
 	end) } });
 
+	-- teleport portals (Portals.lua)
+	Section(g, "Teleport portals");
+	Text(g, "", nil, function()
+		return "A teleport portal (to a wing, or a tower's next floor) moves everyone about 42 seconds after it opens."
+			.. " Each one open gets its own ring and time. Its time shows when it opened while LairWatch watched."
+			.. " The last seconds and the timer's look are the goblin portal's.";
+	end, 44, true);
+	CCheck(g, "Ring on the ground", "teleRing", "Round each teleport portal, its fill draining to the move");
+	local function TRing() return Cfg().teleRing; end
+	CStep(g, "Ring size", "teleRingYd", 0.5, 1, 15, Yd, TRing);
+	CStep(g, "Fill", "teleRingFill", 0.05, 0, 1, function(v) return v <= 0 and "none" or Pct(v); end, TRing);
+	CCheck(g, "Time over it", "teleRingText", "The seconds until it moves you, over the portal", TRing);
+	CCheck(g, "In the timer", "teleTimer", "The movable timer (and arrow) shows the soonest teleport portal when no goblin portal stands");
+	CColor(g, "Colour", "teleport");
+
 	-- the treasury's goblins (Goblins.lua)
 	Section(g, "Treasury goblins");
 	Text(g, "", nil, function()
@@ -2172,6 +2323,7 @@ local function BuildGuardians()
 	CCheck(g, "Bodyguards too", "goblinGuards", "A cross over each goblin bodyguard", GM);
 	CCheck(g, "In the timer", "goblinArrow", "The movable timer (and arrow) points at the nearest goblin, with how many are left");
 	CColor(g, "Colour", "goblin");
+	CColor(g, "Bodyguards", "goblinGuard");
 
 	-- the rift orbs (Orbs.lua)
 	Section(g, "Rift orbs");
@@ -2188,22 +2340,6 @@ local function BuildGuardians()
 	local function OR() return Cfg().orbRing; end
 	CStep(g, "Ring size", "orbRingYd", 0.5, 0.5, 6, Yd, OR);
 	CColor(g, "Ring colour", "orb");
-	CColor(g, "Bodyguards", "goblinGuard");
-
-	-- teleport portals (Portals.lua)
-	Section(g, "Teleport portals");
-	Text(g, "", nil, function()
-		return "A teleport portal (to a wing, or a tower's next floor) moves everyone about 42 seconds after it opens."
-			.. " Each one open gets its own ring and time. Its time shows when it opened while LairWatch watched."
-			.. " The last seconds and the timer's look are the goblin portal's.";
-	end, 44, true);
-	CCheck(g, "Ring on the ground", "teleRing", "Round each teleport portal, its fill draining to the move");
-	local function TRing() return Cfg().teleRing; end
-	CStep(g, "Ring size", "teleRingYd", 0.5, 1, 15, Yd, TRing);
-	CStep(g, "Fill", "teleRingFill", 0.05, 0, 1, function(v) return v <= 0 and "none" or Pct(v); end, TRing);
-	CCheck(g, "Time over it", "teleRingText", "The seconds until it moves you, over the portal", TRing);
-	CCheck(g, "In the timer", "teleTimer", "The movable timer (and arrow) shows the soonest teleport portal when no goblin portal stands");
-	CColor(g, "Colour", "teleport");
 
 	-- the chests (Chests.lua)
 	Section(g, "Chests");
@@ -2245,46 +2381,69 @@ local function BuildGuardians()
 		end
 	end) } });
 
-	-- the next guardian's marks on the ground (off by default, and not turned on by any all-on button)
-	Section(g, "Next guardian marks");
-	CCheck(g, "Where it comes", "band", "A mark where it will (or may) come");
-	CStep(g, "Shown from", "bandSoon", 5, 5, 180, function(v) return string.format("%d sec before", v); end);
-	CCheck(g, "Best spot", "best", "Where to stand for it to come nearest");
-	CCheck(g, "Labels", "text", "Each mark's name and countdown");
-	CCheck(g, "Explain them", "markExplain", "Under the label: how far it comes and why", function() return Cfg().text; end);
-	CChoice(g, "Ring look", "markLook", { { "soft", "Soft", 70 }, { "sharp", "Sharp", 70 } });
-	CCheck(g, "Edge arrows", "predArrow", "An arrow to a mark off the screen");
-	CCheck(g, "Lair ring arcs", "arcs", "The lair ring, lit where it may come");
-	CColor(g, "Best spot", "wait");
-	Actions(g, "Learned", nil, { { "Forget the lair spots learned", function()
-		local _, db = LW.Settings();
-		if db then
-			db.spots = {};
-			LW.Print("forgot where lairs have come in every arena.");
-		end
-	end } });
-
-	-- the arrival line (off by default, and not turned on by any all-on button)
-	Section(g, "Arrival line");
-	CCheck(g, "Line on the ground", "path", "Dots from you to a guardian that has just come");
-	CCheck(g, "Edge arrow", "arrow", "An arrow to it while it's off the screen");
-	CStep(g, "Shown for", "pathTime", 1, 3, 60, function(v) return string.format("%d sec at most", v); end);
-	CStep(g, "Gone within", "pathStopYd", 1, 5, 80, Yd);
-	CStep(g, "Dot spacing", "pathGap", 0.5, 1, 10, Yd);
-	CStep(g, "Dot size", "pathSize", 0.05, 0.2, 2, Yd);
-	CColor(g, "Colour", "path");
-
-	Section(g, "Colours");
-	Actions(g, "Defaults", nil, { { "Every colour on this page back as it came", function()
-		for k, d in pairs(LW.COLOR_DEFAULTS) do
-			local c = LW.COLOR[k];
-			c[1], c[2], c[3] = d[1], d[2], d[3];
-		end
-		Done();
-	end } });
+	-- the "enemies cannot reach you" warning (Reach.lua)
+	Section(g, "Out of reach");
 	Text(g, "", nil, function()
-		return "The rings round the guardians are shelved for now; their settings are kept for when they come back.";
-	end, 30, true);
+		return "When the game warns that the enemies can't reach you, a countdown to when it pulls you back (or down)."
+			.. " The game pulls you 3 seconds of play after the warning (a pause holds it), so it counts down from 3."
+			.. " /lairs pull tells how long your pulls took.";
+	end, 44, true);
+	CCheck(g, "Countdown", "reachTimer", "A countdown to the pull while the warning stands");
+	local function RT() return Cfg().reachTimer; end
+	CStep(g, "Pull after", "reachSecs", 0.5, 0, 30, function(v) return v <= 0 and "the game's 3 s" or string.format("%g s", v); end, RT);
+	CStep(g, "Type size", "reachSize", 1, 12, 48, function(v) return string.format("%d", v); end, RT);
+
+	PageColours(g);
+	Scrolls(g, -(H - TOP - 10 - 10), 6);
+	table.insert(g.refreshers, function() Layout(g); end);
+end
+
+-- ─── the Damage meter page: the damage log, the meter window and the splits window ───────────
+
+local function BuildMeter()
+	local g = Page("meter");
+	ui.meter = g;
+
+	-- the damage log (Collect.lua)
+	Section(g, "Damage log");
+	Text(g, "", nil, function()
+		return "Every run's damage, healing, skills, hits, bosses, targets, build and the game's own lines, kept in LairWatch's"
+			.. " saved file. After a /reload or logging out, load WTF\\Account\\(your account)\\SavedVariables\\LairWatch.lua"
+			.. " into the LairWatch damage log page. /lairs dps shows what this run has so far.";
+	end, 44, true);
+	CCheck(g, "Record runs", "dpsCollect", "Keep each run in the saved file for the damage log page");
+	local function DL() return Cfg().dpsCollect; end
+	CStep(g, "Runs kept", "dpsRuns", 5, 5, 200, function(v) return string.format("%d", v); end, DL);
+	CCheck(g, "Game's own lines", "dpsJournal", "Keep the game's lines of each run too, word for word, for anything not worked out yet", DL);
+	CCheck(g, "Every hit", "dpsHits", "Keep every hit too, with buffs, debuffs, casts and blows taken, for the page's filters", DL);
+	CStep(g, "For the newest", "dpsJournalRuns", 1, 1, 20, function(v) return string.format(v == 1 and "%d run" or "%d runs", v); end,
+		function() return Cfg().dpsCollect and (Cfg().dpsJournal or Cfg().dpsHits); end);
+	Actions(g, "Clear", DL, { { "Forget every recorded run", function()
+		if LW.collect then
+			LW.collect.Clear();
+		end
+	end } });
+
+	-- the meter window (Meter.lua)
+	Section(g, "Damage meter");
+	CCheck(g, "Meter window", "meterShow", "Damage, boss fights, healing and damage taken, from the damage log (/lairs meter)", DL);
+	local function MW() return Cfg().dpsCollect and Cfg().meterShow; end
+	CCheck(g, "Lock it", "meterLocked", "Can't be dragged (/lairs meter lock, /lairs meter unlock)", MW);
+	CCheck(g, "Border", "meterBorder", "The border round the window", MW);
+	CChoice(g, "Opens on", "meterTab", { { "damage", "Damage", 60 }, { "bosses", "Bosses", 55 }, { "healing", "Healing", 55 }, { "taken", "Taken", 50 } }, MW);
+	CStep(g, "Lines", "meterRows", 1, 3, 20, function(v) return string.format("%d", v); end, MW);
+	CStep(g, "Width", "meterWidth", 10, 220, 600, function(v) return string.format("%d", v); end, MW);
+	CStep(g, "Size", "meterScale", 0.05, 0.5, 2, function(v) return string.format("%d%%", floor(v * 100 + 0.5)); end, MW);
+
+	-- the splits window (Splits.lua)
+	Section(g, "Splits window");
+	CCheck(g, "Splits window", "splitsShow", "Each boss's kill time against your best run, there from the start of the run (/lairs splits)", DL);
+	local function SW() return Cfg().dpsCollect and Cfg().splitsShow; end
+	CCheck(g, "Lock it", "splitsLocked", "Can't be dragged (/lairs splits lock, /lairs splits unlock)", SW);
+	CCheck(g, "Border", "splitsBorder", "The border round the window", SW);
+	CStep(g, "Lines", "splitsRows", 1, 3, 20, function(v) return string.format("%d", v); end, SW);
+	CStep(g, "Width", "splitsWidth", 10, 160, 500, function(v) return string.format("%d", v); end, SW);
+	CStep(g, "Size", "splitsScale", 0.05, 0.5, 2, function(v) return string.format("%d%%", floor(v * 100 + 0.5)); end, SW);
 
 	Scrolls(g, -(H - TOP - 10 - 10), 6);
 	table.insert(g.refreshers, function() Layout(g); end);
@@ -2961,6 +3120,9 @@ local function Build()
 	BuildGeneral();
 	BuildAll();
 	BuildGuardians();
+	BuildArena();
+	BuildBosses();
+	BuildMeter();
 	BuildSounds();
 	BuildIcons();
 	-- the texts that change on their own, four times a second
@@ -2977,7 +3139,9 @@ end
 
 function O.Live()
 	local live = (page == "general" and ui.general.live) or (page == "all" and ui.all.live)
-		or (page == "guardians" and ui.guardians.live) or (page == "sounds" and ui.sounds.live)
+		or (page == "guardians" and ui.guardians.live) or (page == "arena" and ui.arena.live)
+		or (page == "bosses" and ui.bosses.live)
+		or (page == "meter" and ui.meter.live) or (page == "sounds" and ui.sounds.live)
 		or (page == "icons" and ui.icons.live)
 		or (selected and ui.panel.live) or {};
 	for i = 1, getn(live) do
@@ -2992,6 +3156,9 @@ local HEADINGS = {
 	general = { ICONS.general, "General", "Settings for the addon as a whole." },
 	all = { ICONS.all, "All telegraphs", "Change many at once; then set any one differently on its own page." },
 	guardians = { ICONS.guardians, "Guardians", "The spawn timers, the next guardian's timer, the pointer, its marks and the arrival line." },
+	arena = { ICONS.arena, "Arena", "The goblin and teleport portals, the treasury goblins, rift orbs, chests, and the out-of-reach countdown." },
+	bosses = { ICONS.bosses, "Bosses", "Marks for one boss's mechanics, like the Lich King's Frostfall." },
+	meter = { ICONS.meter, "Damage meter", "The damage log, the meter window and the splits window." },
 	sounds = { ICONS.sounds, "Sounds", "A sound of your own for any skill, every class's, played as it goes off." },
 	icons = { ICONS.icons, "GhettoAuras", "Icons on the screen for your skills' and racials' cooldowns and durations." },
 };

@@ -665,6 +665,25 @@ win.grip:SetScript("OnLeave", function()
 	end
 end);
 
+-- The corner grip: while the mouse is over the window (so it doesn't cover the last line's
+-- numbers), or while it's dragged; never while it's locked.
+function ME.Grip()
+	local want = not Cfg().meterLocked;
+	if want and type(MouseIsOver) == "function" then
+		want = MouseIsOver(win) or (LW.edit and LW.edit.Dragging and LW.edit.Dragging()) and true or false;
+	end
+	if want then
+		if not win.grip:IsShown() then
+			win.grip:Show();
+		end
+	elseif win.grip:IsShown() then
+		win.grip:Hide();
+	end
+end
+win:SetScript("OnUpdate", function()
+	ME.Grip();
+end);
+
 -- The window drawn from the record as it stands.
 function ME.Update()
 	local cfg = Cfg();
@@ -722,11 +741,7 @@ function ME.Update()
 		win.rows[i].line = nil;
 	end
 	win:SetHeight(ME.PAD + rows * ROW_H);
-	if cfg.meterLocked then
-		win.grip:Hide();
-	else
-		win.grip:Show();
-	end
+	ME.Grip();
 	win:Show();
 end
 

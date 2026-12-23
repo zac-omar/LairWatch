@@ -29,7 +29,7 @@ local sqrt, sin, cos, atan2, abs, min, max, floor, ceil = math.sqrt, math.sin, m
 	math.min, math.max, math.floor, math.ceil;
 local PI = math.pi;
 
-LW.VERSION = "1.28.06";
+LW.VERSION = "1.28.07";
 
 -- How far a new guardian's spot must be from the hero and from every lair held (tick_lairs' 50.0).
 local SPACING = 50;
@@ -160,6 +160,16 @@ local DEFAULTS = {
 	editGrid = true,        -- edit mode: the grid shown
 	editSnap = true,        -- edit mode: boxes snap to the grid, the screen's middle and each other
 	editGridSize = 32,      -- edit mode: the grid's spacing
+	-- the Lich King's Frostfall (Frostfall.lua): each meteor's spot marked, seen from anywhere
+	frostfall = true,       -- mark them
+	frostfallIcon = true,   -- a raid icon over each spot
+	frostfallIconWhich = 8, -- which (1 Star ... 8 Skull)
+	frostfallIconSize = 32,
+	frostfallBeam = true,   -- a shaft of light from each spot up into the sky
+	frostfallBeamWidth = 6, -- its width in yards
+	frostfallTimer = true,  -- the time to each impact, under its icon
+	frostfallTextSize = 16,
+	frostfallArrow = true,  -- an arrow at the screen's edge to a spot off it
 	-- the splits window (Splits.lua): the bosses' kill times against your best run
 	splitsShow = true,      -- the window shown
 	splitsLocked = false,   -- can't be dragged
@@ -279,6 +289,7 @@ local COLOR_DEFAULTS = {
 	goblin = { 1, 0.82, 0.2 },    -- the treasury's goblins: their rings, the caught row, the timer
 	goblinGuard = { 0.85, 0.3, 0.25 }, -- their bodyguards' rings
 	orb = { 0.7, 0.4, 1 },        -- the rift orbs' rings
+	frostfall = { 0.75, 0.9, 1 }, -- the Lich King's Frostfall: its light shafts and times
 	rift = { 0.65, 0.55, 1 },     -- the rift's row in the timers box
 	bar = { 1, 0.85, 0.45 },      -- the timers box's bars
 	chestCache = { 0.95, 0.75, 0.45 }, -- a cache: its ring, row and arrow
@@ -1263,6 +1274,7 @@ local function EdgeArrow(hx, hy, hz, tx, ty, tz, text, c, a)
 	D.Label(x, y - 42, text, c[1], c[2], c[3], a, 12);
 	return true;
 end
+LW.EdgeArrow = EdgeArrow;
 
 -- Soft dots on the ground from you to (tx, ty, tz), a pulse running along them toward it.
 local function Path(now, hx, hy, hz, tx, ty, tz, c, a)
@@ -1621,6 +1633,10 @@ local function DrawFrame()
 	-- the rift orbs: an icon over each, a ring under each (Orbs.lua)
 	if LW.orbs then
 		LW.orbs.Frame();
+	end
+	-- the Lich King's Frostfall: each meteor's spot (Frostfall.lua)
+	if LW.frostfall then
+		LW.frostfall.Frame();
 	end
 	D.Finish();
 end
@@ -2036,6 +2052,7 @@ local function Help()
 	Print("  again — restart the run (ends it as a loss and starts it over); a key for it is in Key Bindings > Lair Watch");
 	Print("  edit — edit mode: a grid, and a box over each frame to move it, resize the windows from their corner; Done or Esc leaves it");
 	Print("  pull — the out-of-reach countdown: the time it uses, and how long your pulls took");
+	Print("  frostfall — the Lich King's last Frostfalls: their banner and the game's telegraphs and casts, with their times");
 end
 
 local function LeashReport()
@@ -2277,6 +2294,10 @@ SlashCmdList["LAIRWATCH"] = function(msg)
 	elseif cmd == "edit" then
 		if LW.edit then
 			LW.edit.Slash(arg, Print);
+		end
+	elseif cmd == "frostfall" then
+		if LW.frostfall then
+			LW.frostfall.Status(Print);
 		end
 	elseif cmd == "orbs" or cmd == "orb" then
 		if LW.orbs then
