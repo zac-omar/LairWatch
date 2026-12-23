@@ -45,6 +45,9 @@ FF.AFTER = 1.0;         -- seconds a spot stays marked after its impact
 FF.MATCH = 6;           -- yd from a spot within which a telegraph is that spot's meteor
 FF.HAZ_R = { 7, 9.5 };  -- a meteor's telegraph radius (the data's 8)
 FF.LAST = 40;           -- seconds after its banner a step is over, whatever came
+FF.BLAST_GAP = 1.0;     -- seconds between two of the game's blasts (one blast's hits come together)
+FF.AFTER_GAME = 0.5;    -- a spot the game's line gave: gone this long after its time if no del came
+FF.IDLE = 3.0;          -- an attack is over this long after its last meteor landed
 
 -- the banners (the data's cue and cue_de), by their first words
 local CUES = {
@@ -82,10 +85,43 @@ end
 FF.Clock = Clock;
 
 local step = nil;      -- { kind, at (play clock), meteors = { { x, y, impact, done, synced } } }
+local endedAt = nil;   -- when the last step ended (the play clock)
+FF.before = {};        -- the game's telegraph lines just before a banner (for the log)
 local doubles = 0;     -- Double Frostfalls seen this run (the first is the 71% one)
 local runId = nil;
 FF.Current = function() return step; end
+function FF.ResetCount()
+	doubles, runId = 0, nil;
+end
 FF.BOSS_NAMES = { ["The Lich King"] = true, ["Der Lichkönig"] = true };
+
+-- The bosses up now, by name (from the game's boss list, AZS_SCHEDULE), or nil when it gives none.
+local function BossesUp()
+	if type(AZS_SCHEDULE) ~= "table" or getn(AZS_SCHEDULE) == 0 then
+		return nil;
+	end
+	local up = {};
+	for _, b in ipairs(AZS_SCHEDULE) do
+		if type(b) == "table" and b.state == "up" and b.name then
+			up[tostring(b.name)] = true;
+		end
+	end
+	return up;
+end
+-- Did a boss that was up at the step's banner die? Only its own "dead" counts (1.28.18: a boss
+-- that's only not "up" for a moment mid-fight doesn't end the marks).
+local function BossDied()
+	if not (step and step.bosses) or type(AZS_SCHEDULE) ~= "table" then
+		return false;
+	end
+	for _, b in ipairs(AZS_SCHEDULE) do
+		if type(b) == "table" and b.name and step.bosses[tostring(b.name)] and b.state == "dead" then
+			return true;
+		end
+	end
+	return false;
+end
+FF.BossDied = BossDied;
 
 -- Is a boss up? true or false from the game's boss list (AZS_SCHEDULE), nil when it gives none.
 local function BossUp()
@@ -111,6 +147,7 @@ function FF.End(why)
 		table.insert(e.events, { t = floor((Clock() - step.at) * 100 + 0.5) / 100, what = "ended", spell = why });
 	end
 	step = nil;
+	endedAt = Clock();
 end
 
 local function RunId()
@@ -132,14 +169,39 @@ function FF.Kind(text)
 	return nil;
 end
 
+FF.MAX_EVENTS = 250;    -- events kept for one Frostfall
 local function Note(what, extra)
 	local d = Log();
 	local e = step and step.log;
-	if e then
+	if e and getn(e.events) < FF.MAX_EVENTS then
 		local t = Clock() - step.at;
 		table.insert(e.events, { t = floor(t * 100 + 0.5) / 100, what = what, spell = extra });
 	end
 	return d;
+end
+
+-- The Lich King's health in percent now (AZS_UNITS: a boss or final row of that name, else the
+-- only final boss up), or nil when the game gives none.
+FF.STEP_SPLIT = 53.5; -- between the two Double Frostfalls (71% and 36%)
+function FF.BossPct()
+	local units = AZS_UNITS;
+	if type(units) ~= "table" then
+		return nil;
+	end
+	local best;
+	for _, u in ipairs(units) do
+		local hpm = type(u) == "table" and tonumber(u.hpm) or 0;
+		if hpm > 0 and (u.kind == "final" or u.kind == "boss") then
+			local pct = 100 * (tonumber(u.hp) or 0) / hpm;
+			if FF.BOSS_NAMES[tostring(u.name)] then
+				return pct;
+			end
+			if u.kind == "final" and (tonumber(u.hp) or 0) > 0 then
+				best = pct;
+			end
+		end
+	end
+	return best;
 end
 
 -- A banner: a step starts (a repeat of the same banner while one stands doesn't start it over).
@@ -147,23 +209,48 @@ function FF.OnBanner(b)
 	local text = type(b) == "table" and b.text or b;
 	local kind = FF.Kind(text);
 	if not kind then
+		if step and type(text) == "string" then
+			Note("other banner", string.sub(string.gsub(string.gsub(text, "|c%x%x%x%x%x%x%x%x", ""), "|r", ""), 1, 60));
+		end
 		return;
 	end
 	local now = Clock();
 	if RunId() ~= runId then
 		runId, doubles = RunId(), 0;
 	end
-	if step and step.kind == kind and now - step.at < 3 then
+	-- the same banner again while its attack goes on (or just after it) isn't a new attack: it
+	-- would start it over, and count one Double Frostfall too many (the next one's spots turned round)
+	if step then
+		-- a banner while an attack goes on (the game shows it again with each meteor): not a new one.
+		-- The first banner after the game's own line tells which kind it is.
+		if step.fromLine and not step.banner then
+			step.kind, step.banner = kind, true;
+			if step.log then
+				step.log.kind = kind;
+			end
+			Note("banner", string.sub(string.gsub(string.gsub(text, "|c%x%x%x%x%x%x%x%x", ""), "|r", ""), 1, 60));
+		else
+			Note("banner again", kind);
+		end
 		return;
 	end
 	local t = kind == "double" and FF.DOUBLE or FF.SINGLE;
-	step = { kind = kind, at = now, meteors = {}, run = RunId(), boss = BossUp() == true };
+	step = { kind = kind, at = now, meteors = {}, run = RunId(), bosses = BossesUp() };
 	if kind == "double" then
 		doubles = doubles + 1;
+		-- which of the two: by the boss's health when the game gives it (71%: west first; 36%: east
+		-- first), else by how many came this run (1.28.20: the count alone went wrong after a reload or
+		-- a banner missed, and the other spot was marked)
+		local pct = FF.BossPct();
+		local second36 = doubles % 2 == 0;
+		if pct then
+			second36 = pct < FF.STEP_SPLIT;
+		end
 		local first, second = FF.WEST, FF.EAST;
-		if doubles % 2 == 0 then
+		if second36 then
 			first, second = FF.EAST, FF.WEST; -- the 36% step: east first
 		end
+		step.pct = pct;
 		step.meteors[1] = { x = first[1], y = first[2], impact = now + t.warn + t.fall };
 		step.meteors[2] = { x = second[1], y = second[2] }; -- its time comes from its own cast
 	else
@@ -171,6 +258,19 @@ function FF.OnBanner(b)
 	end
 	local d = Log();
 	step.log = { kind = kind, which = kind == "double" and doubles or nil, when = time and time() or nil, events = {} };
+	local names = {};
+	for _, m in ipairs(step.meteors) do
+		table.insert(names, FF.SpotName(m));
+	end
+	Note("banner", string.sub(string.gsub(string.gsub(text, "|c%x%x%x%x%x%x%x%x", ""), "|r", ""), 1, 60));
+	for _, b in ipairs(FF.before) do
+		if now - b.t < 30 then
+			table.insert(step.log.events, { t = floor((b.t - now) * 100 + 0.5) / 100, what = "game line before the banner", spell = b.msg });
+		end
+	end
+	FF.before = {};
+	step.log.run = RunId() and tostring(RunId()) or nil;
+	step.log.order = table.concat(names, " then ") .. (step.pct and string.format(", boss at %d%%", floor(step.pct + 0.5)) or ", boss health unknown");
 	table.insert(d.log, step.log);
 	while getn(d.log) > 10 do
 		table.remove(d.log, 1);
@@ -179,32 +279,74 @@ end
 
 -- The game's own casts of a meteor (the combat log): kept in the log with their time, to check the
 -- timing by (the Lich King's own meteor on a hero has the same spells, so they don't set the time).
-function FF.OnCombatLog(sub, spellId)
+function FF.OnCombatLog(sub, spellId, srcName, dstName)
 	if not step then
 		return;
 	end
 	spellId = tonumber(spellId);
 	if spellId == FF.SPELL_CAST or spellId == FF.SPELL_MISSILE then
-		Note(sub, spellId);
-		-- a meteor's burst after one has landed: the one still waiting for its time has landed too
+		local me = type(UnitName) == "function" and UnitName("player") or nil;
+		local who = (dstName and me and dstName == me) and "you" or (dstName and "another" or "?");
+		Note(sub, string.format("%s %s > %s", tostring(spellId), tostring(srcName or "?"), who));
 		if (sub == "SPELL_DAMAGE" or sub == "SPELL_MISSED") and spellId == FF.SPELL_CAST then
-			local now = Clock();
-			local landed;
-			for _, m in ipairs(step.meteors) do
-				if m.done and m.landed and now - m.landed > 1 then
-					landed = true;
-				end
-			end
-			if landed then
-				for _, m in ipairs(step.meteors) do
-					if not m.done and not m.impact then
-						m.done, m.landed = true, now;
-						break;
-					end
-				end
-			end
+			FF.OnBlast(Clock());
 		end
 	end
+end
+
+local function Near(m, x, y)
+	local dx, dy = m.x - x, m.y - y;
+	return dx * dx + dy * dy <= FF.MATCH * FF.MATCH;
+end
+
+-- The meteor marked now: of those not landed, the one landing soonest (one with no time yet, the
+-- banner's guess for a later spot, comes last). One mark at a time.
+local function Current()
+	if not step then
+		return nil;
+	end
+	local best;
+	for _, m in ipairs(step.meteors) do
+		if not m.done and (not best or (m.impact or 1e9) < (best.impact or 1e9)) then
+			best = m;
+		end
+	end
+	return best;
+end
+FF.Marked = Current;
+
+-- A meteor landed: the next one's telegraph starts now, so its time is a whole warning and fall from
+-- now (the data's), unless the game has sent its own.
+local function SpotName(m)
+	if Near(m, FF.WEST[1], FF.WEST[2]) then return "west"; end
+	if Near(m, FF.EAST[1], FF.EAST[2]) then return "east"; end
+	if Near(m, FF.CENTER[1], FF.CENTER[2]) then return "centre"; end
+	return string.format("%.0f,%.0f", m.x or 0, m.y or 0);
+end
+FF.SpotName = SpotName;
+local function Landed(m, at)
+	m.done, m.landed = true, at;
+	if step.log then
+		table.insert(step.log.events, { t = floor((Clock() - step.at) * 100 + 0.5) / 100, what = "landed", spell = SpotName(m) });
+	end
+	local t = step.kind == "single" and FF.SINGLE or FF.DOUBLE;
+	local n = Current();
+	if n and not n.fromGame then
+		n.impact, n.est = at + t.warn + t.fall, true;
+	end
+end
+
+function FF.OnBlast(now)
+	if not step then
+		return;
+	end
+	if step.lastBlast and now - step.lastBlast <= FF.BLAST_GAP then
+		step.lastBlast = now; -- the same blast's other hits
+		return;
+	end
+	step.lastBlast = now;
+	step.blasts = (step.blasts or 0) + 1;
+	Note("blast", tostring(step.blasts)); -- kept for the log only (1.28.21: the game's lines are exact)
 end
 
 -- An AZSHAZ line: "k=v;k=v;..." into a table.
@@ -216,10 +358,6 @@ function FF.Fields(msg)
 	return t;
 end
 
-local function Near(m, x, y)
-	local dx, dy = m.x - x, m.y - y;
-	return dx * dx + dy * dy <= FF.MATCH * FF.MATCH;
-end
 
 -- The game's telegraph on the ground (AZSHAZ): a meteor's spot and its time, exactly.
 function FF.OnHaz(msg)
@@ -228,7 +366,16 @@ function FF.OnHaz(msg)
 	if f.clear == "1" then
 		if step then
 			Note("hazard clear", f.id);
+			for _, m in ipairs(step.meteors) do
+				if not m.done and m.fromGame then
+					Landed(m, now);
+				end
+			end
 		end
+		return;
+	end
+	if f.del then
+		FF.OnDel(f.del);
 		return;
 	end
 	if f.k ~= "danger" or f.f ~= "circle" then
@@ -244,32 +391,60 @@ function FF.OnHaz(msg)
 	if dx * dx + dy * dy > 70 * 70 then
 		return;
 	end
+	-- 1.28.21, from your log: the game sends one line for each meteor as its telegraph starts (8 yd,
+	-- its whole 11.5 s warning and fall in ms/tot), with the banner each time, and del=<id> as it
+	-- lands; the second meteor's comes as the first lands. So the marks follow the lines: each spot
+	-- from its line until its del, and the banner's guess only until the game's first line comes.
 	if not step then
-		-- the banner didn't come (or came another way): the telegraph starts it
-		step = { kind = "double", at = now, meteors = {}, log = { kind = "telegraph", events = {} } };
+		step = { kind = "double", at = now, meteors = {}, run = RunId(), bosses = BossesUp(), fromLine = true, log = { kind = "telegraph", events = {} } };
 		table.insert(Log().log, step.log);
+		while getn(Log().log) > 10 do
+			table.remove(Log().log, 1);
+		end
 	end
 	Note("hazard", string.format("%s r=%s x=%s y=%s ms=%s tot=%s", tostring(f.id), tostring(f.r), tostring(f.x), tostring(f.y), tostring(f.ms), tostring(f.tot)));
 	local t = step.kind == "single" and FF.SINGLE or FF.DOUBLE;
-	-- its milliseconds run to the end of its warning; a meteor's fall comes after that when its whole
-	-- warning is the meteor's warning alone (and not its warning and fall)
+	-- its milliseconds run to its impact; only a line whose whole time is the warning alone gets the
+	-- fall added
 	local left = ms / 1000;
 	if tot and math.abs(tot / 1000 - t.warn) < 0.4 then
 		left = left + t.fall;
 	end
+	-- the banner's guesses go: the game says where
+	for k = getn(step.meteors), 1, -1 do
+		local x0 = step.meteors[k];
+		if not x0.fromGame and not x0.done then
+			table.remove(step.meteors, k);
+		end
+	end
 	local m;
 	for _, x0 in ipairs(step.meteors) do
-		if Near(x0, x, y) and not x0.done then
+		if x0.hazId == f.id and not x0.done then
 			m = x0;
 			break;
 		end
 	end
 	if not m then
-		m = { x = x, y = y };
+		step.count = (step.count or 0) + 1;
+		m = { n = step.count };
 		table.insert(step.meteors, m);
 	end
 	m.x, m.y, m.z = x, y, tonumber(f.z);
 	m.impact, m.fromGame, m.hazId = now + left, true, f.id;
+	step.idleAt = nil;
+end
+
+-- The game's line that a telegraph is gone (del=<id>): its meteor has landed.
+function FF.OnDel(id)
+	if not step or not id then
+		return;
+	end
+	for _, m in ipairs(step.meteors) do
+		if m.hazId == id and not m.done then
+			Landed(m, Clock());
+			return;
+		end
+	end
 end
 
 -- Each meteor's state now: done once its impact (and a moment) passed; a step over when all are.
@@ -277,42 +452,42 @@ local function Tick(now)
 	if not step then
 		return;
 	end
-	if now - step.at > FF.LAST then
+	if now - step.at > FF.LAST and not (step.count and step.count > 0) then
 		step = nil;
 		return;
 	end
 	-- the boss died (or the run is over or another began): no meteor is coming any more
-	if step.boss and BossUp() == false then
-		FF.End("boss gone");
+	if BossDied() then
+		FF.End("boss died");
 		return;
 	end
 	if step.run and RunId() ~= step.run then
 		FF.End("new run");
 		return;
 	end
-	local open = false;
-	local t = step.kind == "double" and FF.DOUBLE or FF.SINGLE;
-	local lastLanded;
-	for _, m in ipairs(step.meteors) do
-		if not m.done and m.impact and now > m.impact + FF.AFTER then
-			m.done, m.landed = true, m.impact;
-		end
-		if m.done and m.landed and (not lastLanded or m.landed > lastLanded) then
-			lastLanded = m.landed;
-		end
+	-- the marked meteor lands at its time (with the blasts seen, it waits a little for its second);
+	-- then the next is marked, its time from now
+	local m = Current();
+	while m and m.impact and now > m.impact + (m.fromGame and FF.AFTER_GAME or FF.AFTER) do
+		Landed(m, m.impact);
+		m = Current();
 	end
-	for _, m in ipairs(step.meteors) do
-		-- a meteor whose time never came: gone once a whole warning and fall have passed since the one
-		-- before it landed (it has landed by then), so its mark doesn't stay up after the attack
-		if not m.done and not m.impact and lastLanded and now > lastLanded + t.warn + t.fall + FF.AFTER then
-			m.done, m.landed = true, now;
-		end
-		if not m.done then
-			open = true;
-		end
+	if m and step.markedNow ~= m then
+		step.markedNow = m;
+		Note("marked", FF.SpotName(m) .. (m.impact and string.format(", lands in %.1f s", m.impact - now) or ""));
 	end
-	if not open then
-		step = nil;
+	if not m then
+		-- all landed: the attack is over unless the game's next line comes within a moment (the
+		-- second meteor's comes as the first lands)
+		step.idleAt = step.idleAt or now;
+		if now - step.idleAt >= FF.IDLE then
+			local e = step.log;
+			if e then
+				table.insert(e.events, { t = floor((now - step.at) * 100 + 0.5) / 100, what = "ended", spell = "all landed" });
+			end
+			step = nil;
+			endedAt = now;
+		end
 	end
 end
 FF.Tick = Tick;
@@ -346,25 +521,38 @@ function FF.Text(m, i, n, now)
 	if m.impact then
 		return string.format("%s  %.1f", head, max(0, m.impact - now));
 	end
-	return head .. "  next";
+	return head; -- up, its time not known yet
 end
 
 -- A shaft of light standing on (x, y, z), `half` yd to each side: a soft glow the whole width and
 -- streaks of light down it, brightest at the foot and fading out toward the sky, the streaks
 -- shimmering a little. In pieces up its height, each drawn where it's on the screen, each as wide as
--- the shaft is there (the game's projection tells how many units a yard is at each height).
+-- the shaft is there (worked out from where a point a yard to its side lands on the screen; the
+-- projection's own fourth value isn't units per yard in the game: 1.28.15 drew the shaft a pixel wide).
 FF.STREAKS = { -0.78, -0.5, -0.22, 0.05, 0.3, 0.55, 0.82 };
 FF.PIECES = 8;
 local function Proj(x, y, z)
 	if type(AZS_ProjectWorldPoint) ~= "function" then
 		return nil;
 	end
-	local sx, sy, _, scale, on = AZS_ProjectWorldPoint(x, y, z);
-	if sx and on ~= false then
-		return sx, sy, tonumber(scale) or 1;
+	local sx, sy, _, _, on = AZS_ProjectWorldPoint(x, y, z);
+	if not (sx and on ~= false) then
+		return nil;
 	end
-	return nil;
+	-- units per yard here: the farther of a yard along x and a yard along y
+	local per = 0;
+	for _, d in ipairs({ { 1, 0 }, { 0, 1 } }) do
+		local ax, ay = AZS_ProjectWorldPoint(x + d[1], y + d[2], z);
+		if ax and ay then
+			local e = sqrt((ax - sx) * (ax - sx) + (ay - sy) * (ay - sy));
+			if e > per then
+				per = e;
+			end
+		end
+	end
+	return sx, sy, max(per, 2);
 end
+FF.Proj = Proj;
 function FF.Shaft(D, x, y, z, half, c, alpha, now)
 	local pts = {};
 	for k = 0, FF.PIECES do
@@ -383,17 +571,17 @@ function FF.Shaft(D, x, y, z, half, c, alpha, now)
 			if len > 0.5 then
 				local nx, ny = -dy / len, dx / len;     -- across the shaft on the screen
 				local fm = (p0[4] + p1[4]) / 2;
-				local fade = (1 - fm) * (1 - fm) * min(1, 0.55 + fm * 4); -- soft at the very foot, gone at the top
+				local fade = (1 - fm) * min(1, 0.7 + fm * 3); -- soft at the very foot, gone at the top
 				local w0, w1 = half * p0[3], half * p1[3];  -- units to each side at each end
 				local wm = (w0 + w1) / 2;
 				-- the glow: the shaft's whole width, faint
-				D.TexSegment(p0[1], p0[2], p1[1], p1[2], max(2, wm * 2), glow, alpha * 0.22 * fade);
+				D.TexSegment(p0[1], p0[2], p1[1], p1[2], max(8, wm * 2), glow, alpha * 0.4 * fade);
 				-- the streaks
 				for i, o in ipairs(FF.STREAKS) do
 					local shimmer = 0.65 + 0.35 * math.sin(now * (1.3 + i * 0.37) + i * 1.9);
-					local bw = max(1, wm * (0.16 + 0.06 * ((i % 3))));
+					local bw = max(2, wm * (0.16 + 0.06 * ((i % 3))));
 					D.TexSegment(p0[1] + nx * w0 * o, p0[2] + ny * w0 * o, p1[1] + nx * w1 * o, p1[2] + ny * w1 * o,
-						bw, glow, alpha * 0.5 * fade * shimmer * (1 - math.abs(o) * 0.45));
+						bw, glow, alpha * 0.8 * fade * shimmer * (1 - math.abs(o) * 0.45));
 				end
 			end
 		end
@@ -429,19 +617,24 @@ function FF.Frame()
 	local c = LW.COLOR.frostfall or { 1, 0.2, 0.15 };
 	local n = getn(step.meteors);
 	-- the next to land is the brightest; the one after it fainter
+	-- one mark at a time (1.28.18): the first meteor in order that hasn't landed; the next is
+	-- marked once it has
 	local soonest;
 	for _, m in ipairs(step.meteors) do
-		if not m.done and (not soonest or (m.impact or 1e9) < (soonest.impact or 1e9)) then
+		if not m.done then
 			soonest = m;
+			break;
 		end
 	end
 	local icon = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_" .. tostring(max(1, min(8, floor(tonumber(cfg.frostfallIconWhich) or 8))));
 	local size = tonumber(cfg.frostfallIconSize) or 32;
 	for i, m in ipairs(step.meteors) do
-		if not m.done then
+		-- only a meteor that's up: the next to land, or one the game has already sent a time for
+		-- (1.28.17: Double Frostfall's second spot isn't marked until its meteor is coming)
+		if m == soonest then
 			local a = (m == soonest) and 1 or 0.45;
 			local mz = m.z or z0;
-			local text = FF.Text(m, i, n, now);
+			local text = FF.Text(m, m.n or i, step.kind == "single" and 1 or 2, now);
 			local soon = m.impact and m.impact - now <= 3;
 			-- the light shaft: from the spot up into the sky
 			if cfg.frostfallBeam ~= false and D.TexSegment then
@@ -459,7 +652,7 @@ function FF.Frame()
 			end
 			-- off the screen: an arrow at its edge toward it
 			if cfg.frostfallArrow ~= false and LW.EdgeArrow and not Project(m.x, m.y, mz) and not ix then
-				LW.EdgeArrow(hx, hy, hz or mz, m.x, m.y, mz, cfg.frostfallTimer ~= false and text or (n > 1 and tostring(i) or "Frostfall"), c, a);
+				LW.EdgeArrow(hx, hy, hz or mz, m.x, m.y, mz, cfg.frostfallTimer ~= false and text or (step.kind ~= "single" and tostring(m.n or i) or "Frostfall"), c, a);
 			end
 		end
 	end
@@ -486,15 +679,34 @@ function FF.Hook()
 	end
 	hooked = true;
 	AZS.On("AZSHAZ", function(msg)
+		-- every line kept for the log while a Frostfall goes on (and a few just before one)
 		pcall(FF.OnHaz, msg);
+		local raw = string.sub(tostring(msg or ""), 1, 140);
+		-- each telegraph once (its first line), and every clear: a telegraph may be sent again and again
+		local id = string.match(raw, "id=([^;]*)") or raw;
+		if step then
+			step.seen = step.seen or {};
+			if not step.seen[id] or string.find(raw, "clear=1", 1, true) then
+				step.seen[id] = true;
+				Note("game line", raw);
+			end
+		else
+			table.insert(FF.before, { t = Clock(), msg = raw });
+			while getn(FF.before) > 6 do
+				table.remove(FF.before, 1);
+			end
+		end
 	end);
 	AZS.On("AZSBOSSES", function()
-		if step and step.boss and BossUp() == false then
-			FF.End("boss gone");
+		if step and BossDied() then
+			FF.End("boss died");
 		end
 	end);
 	AZS.On("AZSEND", function()
 		FF.End("run over");
+		-- a restarted fight starts its count over (1.28.20: a restart kept counting, and the next
+		-- Double Frostfall took the other spot first)
+		FF.ResetCount();
 	end);
 	return true;
 end
@@ -503,7 +715,7 @@ FF.Hook();
 local ev = CreateFrame("Frame");
 ev:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED");
 ev:RegisterEvent("PLAYER_LOGIN");
-ev:SetScript("OnEvent", function(_, event, _, sub, _, _, _, _, dstName, _, spellId)
+ev:SetScript("OnEvent", function(_, event, _, sub, _, srcName, _, _, dstName, _, spellId)
 	if event == "PLAYER_LOGIN" then
 		FF.Hook();
 	elseif step then
@@ -511,7 +723,7 @@ ev:SetScript("OnEvent", function(_, event, _, sub, _, _, _, _, dstName, _, spell
 			FF.End("boss died");
 			return;
 		end
-		pcall(FF.OnCombatLog, sub, spellId);
+		pcall(FF.OnCombatLog, sub, spellId, srcName, dstName);
 	end
 end);
 -- the play clock kept going between frames (the drawing may stop while nothing's on the screen)
@@ -520,20 +732,36 @@ ev:SetScript("OnUpdate", function()
 end);
 
 -- /lairs frostfall: the last Frostfalls seen, with the times of their banner and the game's casts.
-function FF.Status(print)
+function FF.Status(print, arg)
 	local d = Log();
 	local n = getn(d.log);
 	if n == 0 then
-		print("frostfall: none seen yet. Each one's banner and the game's meteor casts are kept here with their times.");
+		print("frostfall: none seen yet. Each one is kept here with the game's banner, telegraph lines, blasts and casts, and where it was marked.");
 		return;
 	end
-	for i = max(1, n - 2), n do
-		local e = d.log[i];
-		local parts = {};
-		for _, x in ipairs(e.events or {}) do
-			table.insert(parts, string.format("%s %s at %.2f s", tostring(x.what), tostring(x.spell or ""), x.t or 0));
-		end
-		print(string.format("%s Frostfall%s: %s", e.kind == "double" and "Double" or "single", e.which and (" #" .. e.which) or "",
-			getn(parts) > 0 and table.concat(parts, "; ") or "no meteor cast came in the combat log"));
+	local function Head(e, i)
+		return string.format("#%d %s Frostfall%s%s", i, e.kind == "double" and "Double" or "single", e.which and (" (the " .. e.which .. ". this run)") or "",
+			(e.order and (": " .. e.order) or "") .. (e.run and (", run " .. e.run) or ""));
 	end
+	if arg == "list" then
+		for i = max(1, n - 4), n do
+			local e = d.log[i];
+			print(Head(e, i) .. string.format(", %d events", getn(e.events or {})));
+		end
+		return;
+	end
+	local i = tonumber(arg) or n;
+	local e = d.log[i];
+	if not e then
+		print("frostfall: no #" .. tostring(arg) .. ". /lairs frostfall list shows the last ones.");
+		return;
+	end
+	print(Head(e, i) .. ". Times are seconds from its banner:");
+	for _, x in ipairs(e.events or {}) do
+		print(string.format("  %.2f  %s  %s", x.t or 0, tostring(x.what), tostring(x.spell or "")));
+	end
+	if getn(e.events or {}) == 0 then
+		print("  nothing came: no blast, cast or telegraph line in the game's log");
+	end
+	print("Saved with your settings too (LairWatchDB.frostfall in SavedVariables/LairWatch.lua, written at /reload or logout).");
 end

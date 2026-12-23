@@ -2225,7 +2225,7 @@ local function BuildBosses()
 			.. " screen. The spots and times come from the game's own telegraphs; the marks go when the boss dies."
 			.. " /lairs frostfall shows the last ones.";
 	end, 44, true);
-	CCheck(g, "Mark them", "frostfall", "Each Frostfall meteor's spot (Double Frostfall: both, the next one brighter)");
+	CCheck(g, "Mark them", "frostfall", "Each Frostfall meteor's spot while it's coming (Double Frostfall: one, then the other)");
 	local function FFon() return Cfg().frostfall; end
 	CCheck(g, "Raid icon", "frostfallIcon", "Over each spot", FFon);
 	CIcon(g, "Which icon", "frostfallIconWhich", function() return Cfg().frostfall and Cfg().frostfallIcon; end);

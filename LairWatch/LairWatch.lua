@@ -29,7 +29,7 @@ local sqrt, sin, cos, atan2, abs, min, max, floor, ceil = math.sqrt, math.sin, m
 	math.min, math.max, math.floor, math.ceil;
 local PI = math.pi;
 
-LW.VERSION = "1.28.07";
+LW.VERSION = "1.28.08";
 
 -- How far a new guardian's spot must be from the hero and from every lair held (tick_lairs' 50.0).
 local SPACING = 50;
@@ -2052,7 +2052,7 @@ local function Help()
 	Print("  again — restart the run (ends it as a loss and starts it over); a key for it is in Key Bindings > Lair Watch");
 	Print("  edit — edit mode: a grid, and a box over each frame to move it, resize the windows from their corner; Done or Esc leaves it");
 	Print("  pull — the out-of-reach countdown: the time it uses, and how long your pulls took");
-	Print("  frostfall — the Lich King's last Frostfalls: their banner and the game's telegraphs and casts, with their times");
+	Print("  frostfall [list | <number>] — the Lich King's last Frostfall in full: the banner, the game's telegraph lines, blasts and casts, and where it was marked, with their times");
 end
 
 local function LeashReport()
@@ -2297,7 +2297,7 @@ SlashCmdList["LAIRWATCH"] = function(msg)
 		end
 	elseif cmd == "frostfall" then
 		if LW.frostfall then
-			LW.frostfall.Status(Print);
+			LW.frostfall.Status(Print, arg);
 		end
 	elseif cmd == "orbs" or cmd == "orb" then
 		if LW.orbs then
