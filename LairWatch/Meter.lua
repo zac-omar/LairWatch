@@ -5,10 +5,10 @@
 --
 -- Kept small by default: one line per skill with its amount, its rate and its share; the rest (hits,
 -- crits, the best crit, average hit, overkill, casts and damage per cast, which of your pets or summons
--- dealt it) shows when you point at a line. Tabs: Damage, Bosses, Healing, Taken.
+-- dealt it) shows when you point at a line. Tabs: Damage, Bosses, Healing, Taken, Overkill (1.31.01).
 --
 -- Splits: a boss's kill time is on the game's run clock (it stands still in the goblin treasury and
--- while paused, as the game's own does). Your best run for an arena and difficulty is the victory that
+-- while paused, as the game's own does). Your best run for an arena, difficulty and class (1.31: each class clears at its own pace) is the victory that
 -- took the least time; its kill times are the splits you're timed against, and each boss's fastest kill
 -- ever is kept as your best for that boss. Kept in LairWatchDB.dps.pb. The splits are listed from the start of a run
 -- (1.28.07), each giving way to your kill time and its + or - as you kill that boss.
@@ -21,8 +21,8 @@ LW.meter = ME;
 local floor, max, min, abs = math.floor, math.max, math.min, math.abs;
 local getn = table.getn;
 
-local TABS = { "damage", "bosses", "healing", "taken" };
-local TAB_LABEL = { damage = "Damage", bosses = "Bosses", healing = "Healing", taken = "Taken" };
+local TABS = { "damage", "bosses", "healing", "taken", "overkill" };
+local TAB_LABEL = { damage = "Damage", bosses = "Bosses", healing = "Healing", taken = "Taken", overkill = "Overkill" };
 ME.TABS = TABS;
 
 local function Cfg()
@@ -118,18 +118,125 @@ end
 local COL = {
 	you = { 0.58, 0.51, 0.79 }, pet = { 0.40, 0.70, 0.40 }, boss = { 0.75, 0.30, 0.30 }, heal = { 0.30, 0.80, 0.50 },
 	taken = { 0.80, 0.45, 0.25 }, ahead = { 0.25, 0.85, 0.35 }, behind = { 0.90, 0.30, 0.25 }, gold = { 1, 0.82, 0.2 },
-	plain = { 0.55, 0.55, 0.55 },
+	plain = { 0.55, 0.55, 0.55 }, over = { 0.78, 0.50, 0.92 },
 };
 ME.COL = COL;
 
-local function DamageLines(r)
-	local out, total = {}, tonumber(r.dmg) or 0;
-	local list = {};
+local function SpellName(id)
+	id = tonumber(id);
+	if id and id > 0 and type(GetSpellInfo) == "function" then
+		local n = GetSpellInfo(id);
+		if n and n ~= "" then
+			return n;
+		end
+	end
+	return nil;
+end
+
+-- A line the game's meter gives a summon or an item (it has no spell of its own: the Treant, The
+-- Eye of Hakkar), or one of your pets' or summons' lines.
+local function PetLine(s)
+	return s.pet ~= nil or ((tonumber(s.spell) or 0) == 0 and not s.fromHits);
+end
+
+-- Pets, summons and items as one line each (1.31): the game's meter has a line for the Treant, and
+-- its hits come as Force of Nature (that line's icon), so a run recorded before 1.31 kept both, the
+-- same damage twice. Each such pair is one line here, named as the setting (meterPets) says: "pet"
+-- the game's name for it (Treant), "spell" the spell its hits came as (Force of Nature). Lines from
+-- your pets' hits with no line of the game's for them are summed one line a pet, or kept a line an
+-- ability ("Claw (Imp)") for "spell". Returns the lines to show; a pair's line is a new table.
+local function Folded(r, mode)
+	mode = mode == "spell" and "spell" or "pet";
+	local list, seen = {}, {};
 	for _, s in ipairs(r.skills or {}) do
-		if (tonumber(s.dmg) or 0) > 0 then
+		local k = tostring(s.name) .. "|" .. tostring(s.spell) .. "|" .. tostring(s.pet);
+		if (tonumber(s.dmg) or 0) > 0 and not seen[k] then
+			seen[k] = true; -- a line kept twice (older records): once
 			table.insert(list, s);
 		end
 	end
+	-- each game line with no hits of its own: the hits' line that is its twin
+	local twin, used = {}, {};
+	for _, m in ipairs(list) do
+		-- (an item's line may have the hits the server summed, which name it; never a hit of its own)
+		if PetLine(m) and not m.fromHits and (tonumber(m.hits) or 0) == 0 then
+			local best, bestD;
+			for _, h in ipairs(list) do
+				if h.fromHits and not used[h] then
+					local ratio = (tonumber(h.dmg) or 0) / max(1, tonumber(m.dmg) or 0);
+					-- its icon's spell, its pet's name, or (an older record: no icon kept) the same damage
+					local match = (m.icon and tonumber(h.spell) == tonumber(m.icon)) or (h.pet and h.pet == m.name)
+						or (not m.icon and not h.pet and ratio >= 0.5 and ratio <= 1.5);
+					if match and (not bestD or abs(1 - ratio) < bestD) then
+						best, bestD = h, abs(1 - ratio);
+					end
+				end
+			end
+			if best then
+				twin[m], used[best] = best, true;
+			end
+		end
+	end
+	local out, pets = {}, {};
+	for _, s in ipairs(list) do
+		if not used[s] then
+			local h = twin[s];
+			local row = s;
+			if h then
+				-- the game's exact amount, the hits' figures
+				row = {};
+				for k, v in pairs(h) do
+					row[k] = v;
+				end
+				row.name, row.spell, row.dmg, row.fromHits, row.icon = s.name, s.spell, s.dmg, nil, s.icon or tonumber(h.spell);
+				row.hitName = s.hitName or h.name;
+				row.pet = s.pet or h.pet;
+			end
+			if row.fromHits and row.pet then
+				-- your pet's hits, with no line of the game's for that pet
+				if mode == "pet" then
+					local p = pets[row.pet];
+					if not p then
+						p = { name = row.pet, spell = 0, dmg = 0, hits = 0, crits = 0, critDmg = 0, max = 0, over = 0, seen = 0, skipped = 0, pet = row.pet, parts = {} };
+						pets[row.pet] = p;
+						table.insert(out, p);
+					end
+					p.dmg, p.hits, p.crits = p.dmg + (row.dmg or 0), p.hits + (row.hits or 0), p.crits + (row.crits or 0);
+					p.critDmg, p.seen, p.over = p.critDmg + (row.critDmg or 0), p.seen + (row.seen or 0), p.over + (row.over or 0);
+					p.max = max(p.max, row.max or 0);
+					table.insert(p.parts, row);
+				else
+					local copy = {};
+					for k, v in pairs(row) do
+						copy[k] = v;
+					end
+					copy.name = string.format("%s (%s)", tostring(row.name), tostring(row.pet));
+					table.insert(out, copy);
+				end
+			else
+				if mode == "spell" and PetLine(row) and not row.fromHits then
+					local spell = row.hitName or SpellName(row.icon);
+					if spell and spell ~= row.name then
+						if row == s then
+							row = {};
+							for k, v in pairs(s) do
+								row[k] = v;
+							end
+						end
+						row.gameName, row.name = s.name, spell;
+					end
+				end
+				table.insert(out, row);
+			end
+		end
+	end
+	return out;
+end
+ME.Folded = Folded;
+
+local function DamageLines(r)
+	local out, total = {}, tonumber(r.dmg) or 0;
+	local list = Folded(r, Cfg().meterPets);
 	table.sort(list, function(a, b) return (a.dmg or 0) > (b.dmg or 0); end);
 	if total <= 0 then
 		for _, s in ipairs(list) do
@@ -141,7 +248,7 @@ local function DamageLines(r)
 	for _, s in ipairs(list) do
 		local hits = tonumber(s.hits) or 0;
 		local tip = {};
-		local pet = hits == 0 and (s.skipped or 0) == 0;
+		local pet = PetLine(s) or (hits == 0 and (s.skipped or 0) == 0);
 		if hits > 0 then
 			table.insert(tip, string.format("Hits seen: %d, crits %s", hits, Pct(s.crits, hits)));
 			table.insert(tip, string.format("Average hit: %s, biggest %s", Num((s.seen or 0) / hits), Num(s.max)));
@@ -174,7 +281,16 @@ local function DamageLines(r)
 			table.insert(tip, string.format("%d smaller hits came summed by the game", s.skipped));
 		end
 		if pet then
-			table.insert(tip, "A pet or summon: its hits show under its own skills");
+			if s.gameName then
+				table.insert(tip, string.format("The game's meter calls it %s (a pet, a summon or an item)", s.gameName));
+			elseif s.hitName and s.hitName ~= s.name then
+				table.insert(tip, string.format("A pet, a summon or an item: its hits come as %s", s.hitName));
+			else
+				table.insert(tip, "A pet, a summon or an item");
+			end
+			for _, part in ipairs(s.parts or {}) do
+				table.insert(tip, string.format("  %s: %s", tostring(part.name), Num(part.dmg)));
+			end
 		end
 		table.insert(out, { name = s.name, right = string.format("%s  %s  %s", Num(s.dmg), Num(s.dmg / secs), Pct(s.dmg, total)),
 			frac = (s.dmg or 0) / max(1, top), color = pet and COL.pet or COL.you, tip = tip });
@@ -199,10 +315,37 @@ local function BossLines(r)
 		for i = 1, min(6, getn(list)) do
 			table.insert(tip, string.format("%s: %s (%s)", tostring(list[i].name), Num(list[i].dmg), Pct(list[i].dmg, b.dmg)));
 		end
-		table.insert(out, { name = tostring(b.name), right = string.format("%s  %s  %s", Num(b.dmg), Num((b.dmg or 0) / secs), Clock(b.secs)),
+		if b.rift then
+			table.insert(tip, "A rift's boss: its damage worked out from the run's damage over the fight");
+		end
+		table.insert(out, { name = tostring(b.name) .. (b.rift and " (rift)" or ""), right = string.format("%s  %s  %s", Num(b.dmg), Num((b.dmg or 0) / secs), Clock(b.secs)),
 			frac = (b.dmg or 0) / top, color = COL.boss, tip = tip });
 	end
 	return string.format("Boss fights: %d", getn(r.bosses or {})), out;
+end
+
+-- The overkill (1.31.01): each skill's damage past what its kills needed, and its share of what the
+-- skill's hits dealt. From the hits seen (the game sums a share of the small ones, with no overkill).
+local function OverkillLines(r)
+	local out, total, seen = {}, 0, 0;
+	local list = {};
+	for _, s in ipairs(Folded(r, Cfg().meterPets)) do
+		if (tonumber(s.over) or 0) > 0 then
+			table.insert(list, s);
+		end
+		total, seen = total + (tonumber(s.over) or 0), seen + (tonumber(s.seen) or 0);
+	end
+	table.sort(list, function(a, b) return (a.over or 0) > (b.over or 0); end);
+	local top = list[1] and list[1].over or 1;
+	for _, s in ipairs(list) do
+		local tip = { string.format("Overkill %s of the %s its hits dealt (%s wasted)", Num(s.over), Num((s.seen or 0) + s.over), Pct(s.over, (s.seen or 0) + s.over)) };
+		if (s.hits or 0) > 0 then
+			table.insert(tip, string.format("Hits seen: %d", s.hits));
+		end
+		table.insert(out, { name = s.name, right = string.format("%s  %s", Num(s.over), Pct(s.over, (s.seen or 0) + s.over)),
+			frac = s.over / max(1, top), color = COL.over, tip = tip });
+	end
+	return string.format("Overkill %s · %s wasted", Num(total), Pct(total, seen + total)), out;
 end
 
 local function HealLines(r)
@@ -262,16 +405,73 @@ end
 
 -- ─── splits and personal bests ────────────────────────────────────────────────────────────────
 
+-- Your best runs are kept a class at a time (1.31): each class clears at its own pace. The key is
+-- "arena|difficulty|CLASS".
 local function PBKey(r)
 	local z = (r.zoneInfo and r.zoneInfo.zone) or r.zone or "?";
-	return tostring(z) .. "|" .. tostring(r.diff or "");
+	return tostring(z) .. "|" .. tostring(r.diff or "") .. "|" .. tostring(r.class or "?");
 end
 ME.PBKey = PBKey;
+
+local CLASS_NAME = { DEATHKNIGHT = "Death Knight", DEMONHUNTER = "Demon Hunter" };
+local function ClassName(token)
+	token = tostring(token or "?");
+	local loc = type(LOCALIZED_CLASS_NAMES_MALE) == "table" and LOCALIZED_CLASS_NAMES_MALE[token];
+	if loc then
+		return loc;
+	end
+	return CLASS_NAME[token] or (string.upper(string.sub(token, 1, 1)) .. string.lower(string.sub(token, 2)));
+end
+ME.ClassName = ClassName;
+
+-- Best runs from before 1.31 ("arena|difficulty", any class) go under the class of the run that set
+-- them, if it's still kept; else they stay as they were, listed by /lairs pb but raced by no class.
+local function PBMigrate(d)
+	if d.pbv == 2 then
+		return;
+	end
+	d.pbv = 2;
+	local pb = d.pb;
+	local old = {};
+	for key, e in pairs(pb) do
+		if type(key) == "string" and type(e) == "table" and not string.find(key, "|.*|") then
+			table.insert(old, key);
+		end
+	end
+	for _, key in ipairs(old) do
+		local e = pb[key];
+		local class;
+		for _, r in ipairs(d.runs or {}) do
+			if e.id and r.id == e.id then
+				class = r.class;
+			end
+		end
+		if class then
+			local nk = key .. "|" .. tostring(class);
+			local n = pb[nk];
+			if not n then
+				pb[nk] = e;
+			else
+				if e.total and (not n.total or e.total < n.total) then
+					n.total, n.when, n.id, n.splits = e.total, e.when, e.id, e.splits;
+				end
+				n.best = n.best or {};
+				for b, t in pairs(e.best or {}) do
+					if not n.best[b] or t < n.best[b] then
+						n.best[b] = t;
+					end
+				end
+			end
+			pb[key] = nil;
+		end
+	end
+end
 
 local function PBStore()
 	LairWatchDB = LairWatchDB or {};
 	LairWatchDB.dps = LairWatchDB.dps or { runs = {} };
 	LairWatchDB.dps.pb = LairWatchDB.dps.pb or {};
+	PBMigrate(LairWatchDB.dps);
 	return LairWatchDB.dps.pb;
 end
 ME.PBStore = PBStore;
@@ -282,7 +482,7 @@ local function Kills(r, live)
 	local n = getn(r.bosses or {});
 	for i, b in ipairs(r.bosses or {}) do
 		local going = live and i == n and (b.secs or 0) == 0;
-		if not going and not b.died then
+		if not going and not b.died and not b.rift then
 			table.insert(out, { name = tostring(b.name), t = (tonumber(b.at) or 0) + (tonumber(b.secs) or 0) });
 		end
 	end
@@ -418,16 +618,17 @@ local function SplitLines(r, live)
 		table.insert(out, l);
 	end
 	local head;
+	local who = ClassName(r.class);
 	if e and e.total then
-		head = string.format("Best run %s", Clock(e.total));
+		head = string.format("%s best %s", who, Clock(e.total));
 		if last then
 			head = head .. string.format(" · pace %s%s", last > 0 and "+" or "", Clock(last));
 		end
 	else
-		head = "No victory here yet to race";
+		head = string.format("No %s victory here yet to race", who);
 	end
 	if r.newPB then
-		head = "New best run! " .. Clock(tonumber(r.endInfo and r.endInfo.t) or r.secs);
+		head = string.format("New %s best! %s", who, Clock(tonumber(r.endInfo and r.endInfo.t) or r.secs));
 	end
 	return head, out, nxt;
 end
@@ -444,6 +645,8 @@ function ME.Lines(tab, r, live)
 		return HealLines(r);
 	elseif tab == "taken" then
 		return TakenLines(r);
+	elseif tab == "overkill" then
+		return OverkillLines(r);
 	elseif tab == "splits" then
 		return SplitLines(r, live);
 	end
@@ -456,7 +659,7 @@ local FONT = "Fonts\\FRIZQT__.TTF";
 local BAR = "Interface\\TargetingFrame\\UI-StatusBar";
 local ROW_H = 15;
 local W = 270;          -- its width to begin with
-ME.WIDTH_LO, ME.WIDTH_HI = 220, 600; -- 220: the four tabs still fit
+ME.WIDTH_LO, ME.WIDTH_HI = 220, 600; -- 220: the five tabs still fit
 ME.PAD = 52;            -- its height past the lines: the tabs and heading above, the grip below
 local function Width()
 	return max(ME.WIDTH_LO, min(ME.WIDTH_HI, floor(tonumber(Cfg().meterWidth) or W)));
@@ -505,7 +708,7 @@ local tabX = 6;
 for _, tab in ipairs(TABS) do
 	local b = CreateFrame("Button", nil, win);
 	b:SetHeight(16);
-	b:SetWidth(50);
+	b:SetWidth(42);
 	b:SetPoint("TOPLEFT", win, "TOPLEFT", tabX, -5);
 	b.text = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall");
 	b.text:SetFont(FONT, 10);
@@ -518,7 +721,7 @@ for _, tab in ipairs(TABS) do
 		ME.Update();
 	end);
 	win.tabs[tab] = b;
-	tabX = tabX + 52;
+	tabX = tabX + 43;
 end
 
 -- Restart: the quick restart (Reset.lua), the same as its key
@@ -787,7 +990,7 @@ function ME.Slash(arg, print)
 	ME.Update();
 	if print then
 		print("meter " .. (cfg.meterShow and ("shown (" .. TAB_LABEL[cfg.meterTab or "damage"] .. ")") or "hidden")
-			.. (cfg.meterLocked and ", locked" or ", unlocked (drag it)") .. ". Tabs: damage, bosses, healing, taken; lock, unlock. The splits: /lairs splits.");
+			.. (cfg.meterLocked and ", locked" or ", unlocked (drag it)") .. ". Tabs: damage, bosses, healing, taken, overkill; lock, unlock. The splits: /lairs splits.");
 	end
 end
 
@@ -809,10 +1012,12 @@ function ME.PBSlash(arg, print)
 			for _, s in ipairs(e.splits or {}) do
 				table.insert(parts, s.name .. " " .. Clock(s.t));
 			end
-			print(string.format("%s: %s%s", key, Clock(e.total), getn(parts) > 0 and (" (" .. table.concat(parts, ", ") .. ")") or ""));
+			local zone, diff, class = string.match(key, "^(.-)|(.-)|(.*)$");
+			local label = zone and string.format("%s %s, %s", zone, diff, ClassName(class)) or (tostring(key) .. ", any class (from before 1.31)");
+			print(string.format("%s: %s%s", label, Clock(e.total), getn(parts) > 0 and (" (" .. table.concat(parts, ", ") .. ")") or ""));
 		end
 	end
 	if not any then
-		print("no best run yet: a victory sets one for its arena and difficulty.");
+		print("no best run yet: a victory sets one for its arena, difficulty and your class.");
 	end
 end

@@ -1,5 +1,5 @@
 -- LairWatch (1.28.09): the splits in a window of their own, apart from the damage meter. Each boss
--- of your best run in this arena and difficulty with its kill time, there from the start of the run;
+-- of your best run in this arena and difficulty, as this class (1.31), with its kill time, there from the start of the run;
 -- as you kill a boss its line shows your time and the + or - against your best; the boss up now and
 -- the next one coming. The lines are worked out in Meter.lua (ME.Lines("splits")), from the damage
 -- log's record of the run (Collect.lua). Its own settings (splits*), place (splitsPos), lock, border,

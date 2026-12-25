@@ -30,6 +30,14 @@
 --   group = { { name, class, dmg, heal } }, start / last (AZS_RUN copies), endInfo (AZS_END),
 --   stats (AZS_RUNSTATS at the end), build = { spells, gear, powers }, lines = { "t|PREFIX|line" },
 --   done (the run ended), v (the record's version).
+-- Since 1.31 (record v 2), with how the ASR Logs addon records a run as the model, written anew:
+--   skills[i].icon (the meter line's icon spell) and .hitName (the spell its hits came under, as
+--   a Treant's under Force of Nature), .pet (the pet or summon whose hits these are); bosses[i]
+--   .killed, .rift (a rift's boss, known only by its banners); hands = { { t, kind, src, lvl, cards,
+--   act (pick, banish, reroll, skip, close), pick } }; gains = { { t, kind, id, act (new, up), rank,
+--   from, rarity, ilvl, text, fromText, card } }; kit = { gear, armor } (the last worn: the end
+--   screen clears them); tlv (every 5 s: "hp,hpm,shield,taken,level,kills,gold,bell shield");
+--   death (the game's death recap), talents, mode, party.
 
 LairWatch = LairWatch or {};
 local LW = LairWatch;
@@ -39,7 +47,11 @@ LW.collect = CO;
 local floor, max, min = math.floor, math.max, math.min;
 local getn = table.getn;
 
-CO.V = 1;
+CO.V = 2;            -- 2 (1.31): icons, pets folded, hands, gains, kit, vitals, death, talents, party
+CO.MIN_RUN = 30;     -- an unfinished run shorter than this (a /reload, a run left at once) isn't kept
+CO.BOSS_GRACE = 3;   -- the boss meter read this long after a fight, for its last line
+CO.MAX_HANDS = 300;  -- card hands kept in a run
+CO.MAX_GAINS = 400;  -- build gains kept in a run
 CO.STEP = 5;          -- the timeline's step, run seconds
 CO.MAX_LINES = 40000; -- the journal's lines in one run, at most
 CO.MAX_TARGETS = 60;  -- targets kept by name (the rest summed as "Others")
@@ -172,6 +184,11 @@ CO.Store = Store;
 local run = nil;      -- the record (in LairWatchDB.dps.runs, so it is saved as it grows)
 local runKey = nil;   -- AZS_ZONE.run it belongs to
 local skillBy = {};   -- "name|spell" -> skill row
+local iconRow = {};   -- a meter line's icon spell -> its row: a summon's or an item's hits come under it
+local healIcon = {};  -- the same for healing
+local petRow = {};    -- a pet's or summon's name -> the meter line its hits belong to
+local lastEnc, lastEncEnd, encNames = nil, nil, nil; -- the fight just ended (its last boss meter line), and who is in the one standing
+local riftUp = {};    -- a rift boss's name -> when its banner said it came
 local healBy = {};
 local targetBy = {};
 local lastCum = {};   -- "name|spell" -> the meter's last damage (the timeline's deltas)
@@ -180,6 +197,8 @@ local lastLine, lastAt = {}, {};
 local enc = nil;      -- the boss fight standing
 local cursor = nil;   -- the combat text feed's
 CO.current = function() return run; end
+local hand, handSign, chosen, had, HandAct; -- the hands of cards and the build's gains (below)
+local quiet = {};     -- kinds whose next line only says where the build stands (after a /reload)
 local DeepReset, DeepFinish, LogHit, SIdx, GIdx, BossHp, Journal, UnitHp, PlateHp, PlateGuidHp, PlatePlace, MatchPlates, DotTick, DotClose; -- below
 
 local function Bucket(t)
@@ -228,7 +247,15 @@ local function Finish(why)
 		run.treasuries = Copy(LW.goblins.list(), 3) or run.treasuries;
 	end
 	run.stats = Copy(AZS_RUNSTATS, 2);
-	run.build = { spells = Copy(AZS_SPELLS, 3), gear = Copy(AZS_GEAR, 3), powers = Copy(AZS_POWERS, 3) };
+	-- the jewelry and armor as last worn (the end screen clears the game's lines)
+	local kit = run.kit or {};
+	local function Worn(now, kept)
+		return (type(now) == "table" and getn(now) > 0) and Copy(now, 3) or kept;
+	end
+	run.build = { spells = Copy(AZS_SPELLS, 3), gear = Worn(AZS_GEAR, kit.gear), armor = Worn(AZS_ARMOR, kit.armor), powers = Copy(AZS_POWERS, 3) };
+	if type(AZS_PARTY) == "table" and getn(AZS_PARTY) > 0 then
+		run.party = Copy(AZS_PARTY, 2);
+	end
 	run.last = Copy(AZS_RUN, 1);
 	-- the targets past the first ones by damage, as one row
 	if getn(run.targets) > CO.MAX_TARGETS then
@@ -245,8 +272,11 @@ local function Finish(why)
 	elseif not run.done then
 		run.done, run.cut = false, true; -- saved mid-run: picked up again if the same run goes on
 	end
-	-- a record with nothing in it (a run left at once) isn't kept
-	if why ~= "logout" and (run.dmg or 0) == 0 and getn(run.skills) == 0 and (run.secs or 0) < 5 then
+	-- a record with nothing in it (a run left at once), or an unfinished run under half a minute
+	-- (a /reload's or a run left at once), isn't kept
+	local empty = (run.dmg or 0) == 0 and getn(run.skills) == 0 and (run.secs or 0) < 5;
+	local scrap = not run.endInfo and (run.secs or 0) < CO.MIN_RUN;
+	if why ~= "logout" and (empty or scrap) then
 		local d = Store();
 		for i = getn(d.runs), 1, -1 do
 			if d.runs[i] == run then
@@ -289,8 +319,10 @@ local function Start(key)
 	pcall(Clean, key);
 	-- the same run after a /reload: carry on its record
 	local last = d.runs[getn(d.runs)];
+	quiet = {};
 	if last and last.id == key and not last.done then
 		run = last;
+		quiet = { spell = true, gear = true, armor = true };
 	else
 		local class = type(UnitClass) == "function" and select(2, UnitClass("player")) or nil;
 		run = {
@@ -299,6 +331,13 @@ local function Start(key)
 			skills = {}, heals = {}, tl = {}, tlh = {}, tls = {}, bosses = {}, targets = {}, treasuries = {},
 			group = {}, lines = {}, zoneInfo = Copy(AZS_ZONE, 2), start = Copy(AZS_RUN, 1),
 		};
+		-- the talents the hero menu spent for this class (the game keeps them in a setting)
+		if class and type(GetCVar) == "function" then
+			local ok, tal = pcall(GetCVar, "azsTalents" .. class);
+			if ok and tal and tal ~= "" then
+				run.talents = tal;
+			end
+		end
 		table.insert(d.runs, run);
 		Trim();
 	end
@@ -307,13 +346,20 @@ local function Start(key)
 	bonus, lastPlay, serverT, serverAt = tonumber(run.playBonus) or 0, 0, nil, nil;
 	run.clock = "play";
 	skillBy, healBy, targetBy, lastCum, lastHeal, lastLine, lastAt, enc = {}, {}, {}, {}, 0, {}, {}, nil;
+	iconRow, healIcon, petRow, lastEnc, lastEncEnd, encNames, riftUp = {}, {}, {}, nil, nil, nil, {};
 	for _, s in ipairs(run.skills) do
 		skillBy[tostring(s.name) .. "|" .. tostring(s.spell)] = s;
 		lastCum[tostring(s.name) .. "|" .. tostring(s.spell)] = s.dmg or 0;
+		if not s.fromHits and tonumber(s.icon) and tonumber(s.icon) ~= tonumber(s.spell) then
+			iconRow[tonumber(s.icon)] = s;
+		end
 	end
 	for _, h in ipairs(run.heals) do
 		healBy[tostring(h.name) .. "|" .. tostring(h.spell)] = h;
 		lastHeal = lastHeal + (h.amt or 0);
+		if not h.fromHits and tonumber(h.icon) and tonumber(h.icon) ~= tonumber(h.spell) then
+			healIcon[tonumber(h.icon)] = h;
+		end
 	end
 	for _, t in ipairs(run.targets) do
 		targetBy[t.name] = t;
@@ -369,8 +415,19 @@ CO.Check = Check;
 
 -- ─── the meters ───────────────────────────────────────────────────────────────────────────────
 
-local METER = { "name", "dmg", "dps", "share", "proc", "spell" };
-local GROUP = { "name", "dmg", "dps", "share", "proc", "spell", "class" };
+local METER = { "name", "dmg", "dps", "share", "proc", "spell", "iconSpell" };
+local GROUP = { "name", "dmg", "dps", "share", "proc", "spell", "class", "iconSpell" };
+
+-- A meter line's icon spell: the spell the game's own meter draws it with (an item's, a summon's).
+-- Where it isn't the line's spell, the hits come under it: the Treant's line has no spell, and its
+-- hits come as Force of Nature, its icon.
+local function IconOf(r)
+	local icon = tonumber(r.iconSpell);
+	if icon and icon > 0 then
+		return icon;
+	end
+	return nil;
+end
 
 local function OnDamage(msg)
 	local rows = List(msg, METER);
@@ -380,16 +437,21 @@ local function OnDamage(msg)
 	for _, r in ipairs(rows) do
 		local key = tostring(r.name) .. "|" .. tostring(r.spell);
 		local s = skillBy[key];
+		local icon = IconOf(r);
 		if not s then
-			-- its hits may have come first, under the same name: that row is this one
+			-- its hits may have come first, under the same name or under its icon's spell: that
+			-- row is this one (the Treant's hits came as Force of Nature before its line did)
 			for _, x in ipairs(run.skills) do
-				if x.fromHits and x.name == r.name then
+				if x.fromHits and (x.name == r.name or (icon and tonumber(x.spell) == icon and not x.pet)) then
 					s = x;
 					break;
 				end
 			end
 			if s then
-				s.fromHits, s.spell = nil, r.spell;
+				if s.name ~= r.name then
+					s.hitName = s.hitName or s.name;
+				end
+				s.fromHits, s.spell, s.name = nil, r.spell, r.name;
 			else
 				s = { name = r.name, spell = r.spell, dmg = 0, hits = 0, crits = 0, critDmg = 0, max = 0, over = 0, dots = 0, seen = 0, skipped = 0 };
 				table.insert(run.skills, s);
@@ -397,6 +459,12 @@ local function OnDamage(msg)
 			skillBy[key] = s;
 		end
 		s.fromHits = nil; -- a meter row now: its total is the meter's
+		if icon then
+			s.icon = icon;
+			if icon ~= tonumber(r.spell) then
+				iconRow[icon] = s;
+			end
+		end
 		local dmg = tonumber(r.dmg) or 0;
 		local delta = dmg - (lastCum[key] or 0);
 		if delta > 0 then
@@ -425,15 +493,19 @@ local function OnHeal(msg)
 	for _, r in ipairs(rows) do
 		local key = tostring(r.name) .. "|" .. tostring(r.spell);
 		local h = healBy[key];
+		local icon = IconOf(r);
 		if not h then
 			for _, x in ipairs(run.heals) do
-				if x.fromHits and x.name == r.name then
+				if x.fromHits and (x.name == r.name or (icon and tonumber(x.spell) == icon)) then
 					h = x;
 					break;
 				end
 			end
 			if h then
-				h.fromHits, h.spell = nil, r.spell;
+				if h.name ~= r.name then
+					h.hitName = h.hitName or h.name;
+				end
+				h.fromHits, h.spell, h.name = nil, r.spell, r.name;
 			else
 				h = { name = r.name, spell = r.spell, amt = 0 };
 				table.insert(run.heals, h);
@@ -441,6 +513,12 @@ local function OnHeal(msg)
 			healBy[key] = h;
 		end
 		h.fromHits = nil;
+		if icon then
+			h.icon = icon;
+			if icon ~= tonumber(r.spell) then
+				healIcon[icon] = h;
+			end
+		end
 		h.amt = tonumber(r.dmg) or 0;
 		total = total + h.amt;
 	end
@@ -454,17 +532,26 @@ end
 
 -- The boss fight's damage: the fight standing takes it.
 local function OnBossDamage(msg)
-	if not enc then
+	-- the fight standing, or the one just ended for a moment (its last line can come after it)
+	local e = enc;
+	if not e and lastEnc and RunNow() - (lastEncEnd or 0) <= CO.BOSS_GRACE then
+		e = lastEnc;
+	end
+	if not e then
 		return;
 	end
 	local rows = List(msg, METER);
 	local list, total = {}, 0;
 	for _, r in ipairs(rows) do
 		local s = skillBy[tostring(r.name) .. "|" .. tostring(r.spell)];
-		table.insert(list, { name = r.name, spell = r.spell, school = s and s.school, dmg = tonumber(r.dmg) or 0 });
+		table.insert(list, { name = r.name, spell = r.spell, school = s and s.school, dmg = tonumber(r.dmg) or 0, icon = IconOf(r) });
 		total = total + (tonumber(r.dmg) or 0);
 	end
-	enc.skills, enc.dmg = list, total;
+	-- a fight's meter only grows: after it, a line that has started over isn't this fight's
+	if e ~= enc and total < (e.dmg or 0) then
+		return;
+	end
+	e.skills, e.dmg = list, total;
 end
 
 -- Co-op: every hero's damage and healing (their rows summed).
@@ -506,13 +593,34 @@ local function OnBosses()
 	if getn(up) > 0 and not enc then
 		enc = { name = table.concat(up, " & "), at = t, pat = PlayNow(), secs = 0, dmg = 0, skills = {} };
 		table.insert(run.bosses, enc);
+		encNames, lastEnc = {}, nil;
+		for _, n in ipairs(up) do
+			encNames[n] = true;
+		end
 	elseif getn(up) > 0 and enc then
 		local name = table.concat(up, " & ");
 		if not string.find(enc.name, name, 1, true) then
 			enc.name = enc.name .. " & " .. name;
 		end
+		encNames = encNames or {};
+		for _, n in ipairs(up) do
+			encNames[n] = true;
+		end
 	elseif getn(up) == 0 and enc then
 		enc.secs = max(0, t - enc.at);
+		-- killed: every boss in it is down in the schedule (not gone some other way)
+		local all, any = true, false;
+		for n in pairs(encNames or {}) do
+			local dead = false;
+			for _, b in ipairs(AZS_SCHEDULE or {}) do
+				if tostring(b.name) == n and b.state == "dead" then
+					dead = true;
+				end
+			end
+			all, any = all and dead, true;
+		end
+		enc.killed = (any and all) and true or nil;
+		lastEnc, lastEncEnd = enc, t;
 		if LW.meter and LW.meter.OnKill then
 			pcall(LW.meter.OnKill, run, enc);
 		end
@@ -527,6 +635,10 @@ local function OnEnd()
 	run.level = tonumber(e.lvl) or run.level;
 	run.kills = tonumber(e.kills) or run.kills;
 	run.secs = max(run.secs or 0, tonumber(e.t) or 0);
+	-- the death recap: the blows that killed you and who dealt the most (the game's DeathLog)
+	if run.result == "dead" and type(AZS_DEATH) == "table" and type(AZS_DEATH.hits) == "table" and getn(AZS_DEATH.hits) > 0 then
+		run.death = { hits = Copy(AZS_DEATH.hits, 2), sources = Copy(AZS_DEATH.sources, 2) };
+	end
 	-- a boss fight under way at the end: ended with the run (a kill only if the run was won)
 	if enc then
 		enc.secs = max(0, (tonumber(e.t) or RunNow()) - (enc.at or 0));
@@ -549,7 +661,7 @@ end
 local function Heal(ev)
 	local name = ev.meterSource or ev.abilityName or "?";
 	local key = tostring(name) .. "|heal";
-	local h = healBy[key];
+	local h = (not ev.meterSource and healIcon[tonumber(ev.spellId) or -1]) or healBy[key];
 	for _, x in ipairs(not h and run.heals or {}) do
 		if x.name == name then
 			h = x;
@@ -585,22 +697,84 @@ end
 
 local lastHitAt = {};
 local spellState = {}; -- the cooldown line's spells (below)
-local function Hit(ev)
-	local name = ev.meterSource or ev.abilityName or "?";
-	local s;
+-- The game's meter line a pet's or summon's hits belong to: the one named as the creature, else
+-- the one for the spell that summons it (AZS_PETS gives its key, AZSSPELLS that key's spell).
+local function PetRow(petName)
+	local s = petRow[petName];
+	if s then
+		return s;
+	end
 	for _, x in ipairs(run.skills) do
-		if x.name == name then
+		if not x.fromHits and x.name == petName then
 			s = x;
 			break;
 		end
 	end
 	if not s then
+		local key, spell;
+		for _, p in ipairs(type(AZS_PETS) == "table" and AZS_PETS or {}) do
+			if p.name == petName and p.key then
+				key = tostring(p.key);
+				break;
+			end
+		end
+		for _, e in ipairs((key and type(AZS_SPELLS) == "table") and AZS_SPELLS or {}) do
+			if tostring(e.key) == key then
+				spell = tonumber(e.spell);
+				break;
+			end
+		end
+		for _, x in ipairs(spell and run.skills or {}) do
+			if not x.fromHits and (tonumber(x.spell) == spell or tonumber(x.icon) == spell) then
+				s = x;
+				break;
+			end
+		end
+	end
+	petRow[petName] = s;
+	return s;
+end
+CO.PetRow = function(n) return run and PetRow(n); end
+
+local function Hit(ev)
+	local name = ev.meterSource or ev.abilityName or "?";
+	-- who dealt it: you, or your pet or summon
+	local me = type(UnitGUID) == "function" and UnitGUID("player") or nil;
+	local pet = ev.sourceGuid and me and ev.sourceGuid ~= me;
+	local petName = pet and (ev.sourceName or "pet") or nil;
+	local s;
+	-- a summon's or an item's hits: its meter line's (the Treant's come as Force of Nature, the
+	-- line's icon; a pet's under the line for it), not a line of their own beside it
+	if not ev.meterSource then
+		s = iconRow[tonumber(ev.spellId) or -1] or (petName and PetRow(petName)) or nil;
+		if s and ev.abilityName and ev.abilityName ~= s.name then
+			s.hitName = s.hitName or ev.abilityName;
+		end
+		if s and petName then
+			s.pet = s.pet or petName;
+		end
+	end
+	if not s then
+		for _, x in ipairs(run.skills) do
+			if x.name == name and x.pet == petName then
+				s = x;
+				break;
+			end
+		end
+	end
+	if not s then
 		local key = tostring(name) .. "|" .. tostring(ev.spellId);
-		s = { name = name, spell = ev.spellId, dmg = 0, hits = 0, crits = 0, critDmg = 0, max = 0, over = 0, dots = 0, seen = 0, skipped = 0, fromHits = 1 };
+		s = { name = name, spell = ev.spellId, dmg = 0, hits = 0, crits = 0, critDmg = 0, max = 0, over = 0, dots = 0, seen = 0, skipped = 0, fromHits = 1, pet = petName };
 		skillBy[key] = s;
 		table.insert(run.skills, s);
 	end
 	if ev.kind == "summary" then
+		-- a summed share that names the meter's line and the spell: that spell's hits are that line's
+		-- (an item's line has no spell of its own: The Eye of Hakkar's hits come as Ignite)
+		local sid = tonumber(ev.spellId);
+		if ev.meterSource and sid and sid > 0 and not s.fromHits and sid ~= tonumber(s.spell) and not iconRow[sid] then
+			iconRow[sid] = s;
+		end
 		s.skipped = (s.skipped or 0) + (tonumber(ev.count) or 0);
 		s.skippedDmg = (s.skippedDmg or 0) + (tonumber(ev.amount) or 0);
 		return;
@@ -630,10 +804,8 @@ local function Hit(ev)
 		s.dmg = s.seen; -- no meter line for it: what its hits came to
 	end
 	s.dot = (s.dots > s.hits / 2) and 1 or nil;
-	-- who dealt it: you, or your pet or summon (a coupled source, kept apart)
-	local me = type(UnitGUID) == "function" and UnitGUID("player") or nil;
-	local pet = ev.sourceGuid and me and ev.sourceGuid ~= me;
-	local src = pet and (ev.sourceName or "pet") or "you";
+	-- who dealt it, kept apart under the line
+	local src = petName or "you";
 	s.srcs = s.srcs or {};
 	s.srcs[src] = (s.srcs[src] or 0) + amt;
 	if pet then
@@ -740,6 +912,7 @@ end
 DeepReset = function()
 	dictS, dictG, hitBuf, hitB, open, spellState, lastLvl, lastStats = {}, {}, {}, nil, {}, {}, nil, nil;
 	lastHitAt = {};
+	hand, handSign, chosen, had = nil, nil, {}, {};
 	Deep();
 	for i, k in ipairs(run.dict.s) do
 		dictS[k] = i;
@@ -1100,6 +1273,7 @@ local function OnCommand(msg)
 		return;
 	end
 	Journal("OUT", msg);
+	HandAct(msg);
 	local i = tonumber(string.match(tostring(msg or ""), "^pick (%d+)"));
 	if i then
 		local hand = type(AZS_CARDS) == "table" and AZS_CARDS.cards or {};
@@ -1523,6 +1697,188 @@ local function ReadTarget()
 end
 CO.ReadTarget = ReadTarget;
 
+-- ─── the hands of cards, what the build gained, the kit, the vitals (1.31) ───────────────────
+-- After the ASR Logs addon's way of recording a run (written anew here: it has no licence).
+
+-- hand, handSign: the hand up now, until something is done with it; chosen: a spell's key or a
+-- jewel's name -> the card you picked, until the build shows it; had: kind -> id -> what it was
+hand, handSign, chosen, had = nil, nil, {}, {};
+
+-- A hand dealt (AZSCARDS, which the game reads into AZS_CARDS first): its cards, and what you do
+-- with it comes from your own command (OnCommand).
+local function OnCards()
+	local f = type(AZS_CARDS) == "table" and AZS_CARDS or {};
+	local list = type(f.cards) == "table" and f.cards or {};
+	if getn(list) == 0 then
+		return;
+	end
+	local parts, cards = { tostring(f.kind) }, {};
+	for i, c in ipairs(list) do
+		cards[i] = Copy(c, 2);
+		parts[i + 1] = tostring(c.key or c.name) .. ":" .. tostring(c.rarity) .. ":" .. tostring(c.rank);
+	end
+	local sign = table.concat(parts, "/");
+	-- the same hand once more (put away with Escape and opened again, or sent twice)
+	if hand and handSign == sign and (hand.act == nil or hand.act == "close") then
+		hand.act = nil;
+		return;
+	end
+	run.hands = run.hands or {};
+	if getn(run.hands) >= CO.MAX_HANDS then
+		hand = nil;
+		return;
+	end
+	hand, handSign = { t = PlayNow(), kind = f.kind or "spell", src = f.src, lvl = tonumber(f.lvl), cards = cards }, sign;
+	table.insert(run.hands, hand);
+end
+CO.OnCards = OnCards;
+
+-- What your command did with the hand up: "pick 2", "banish 1", "reroll", "skip", "close".
+HandAct = function(msg)
+	local act, n = string.match(tostring(msg or ""), "^(%a+)%s*(%d*)$");
+	if not (hand and act) then
+		return;
+	end
+	if act == "pick" or act == "banish" then
+		local i = tonumber(n);
+		local c = i and hand.cards[i];
+		if c then
+			hand.act, hand.pick = act, i;
+			if act == "pick" then
+				chosen[tostring(c.key or c.name or "")] = { r = tonumber(c.rarity), lines = c.lines, detail = c.detail, mode = c.mode, hand = getn(run.hands or {}) };
+			end
+		end
+	elseif act == "reroll" or act == "skip" or act == "close" then
+		hand.act = act;
+	end
+end
+
+-- The jewelry and armor worn, as last seen (the end screen clears the game's lines).
+local function KeepKit()
+	run.kit = run.kit or {};
+	if type(AZS_GEAR) == "table" and getn(AZS_GEAR) > 0 then
+		run.kit.gear = Copy(AZS_GEAR, 3);
+	end
+	if type(AZS_ARMOR) == "table" and getn(AZS_ARMOR) > 0 then
+		run.kit.armor = Copy(AZS_ARMOR, 3);
+	end
+end
+
+-- Each kind's entries by id, with a level that rises as it goes up, its rank and the card's id.
+local BUILD = {
+	spell = function()
+		local out = {};
+		for _, e in ipairs(type(AZS_SPELLS) == "table" and AZS_SPELLS or {}) do
+			local rank = tonumber(e.rank) or 0;
+			if e.key and e.key ~= "" and rank > 0 then
+				out[tostring(e.key)] = { lv = rank, rank = rank, card = tostring(e.key) };
+			end
+		end
+		return out;
+	end,
+	gear = function()
+		local out = {};
+		for _, g in ipairs(type(AZS_GEAR) == "table" and AZS_GEAR or {}) do
+			if g.name and g.name ~= "" then
+				local amt, rar = tonumber(g.amount) or 0, tonumber(g.rarity) or 0;
+				out[tostring(g.slot or "") .. "|" .. tostring(g.name)] = { lv = amt * 10 + rar, rank = amt, rarity = rar, text = g.text, card = tostring(g.name) };
+			end
+		end
+		return out;
+	end,
+	armor = function()
+		local out = {};
+		for _, a in ipairs(type(AZS_ARMOR) == "table" and AZS_ARMOR or {}) do
+			if a.name and a.name ~= "" then
+				local stars, ilvl, rar = tonumber(a.stars) or 0, tonumber(a.ilvl) or 0, tonumber(a.rarity) or 0;
+				out[tostring(a.slot or "") .. "|" .. tostring(a.name)] = { lv = rar * 100000 + stars * 1000 + ilvl, rank = stars, ilvl = ilvl, rarity = rar, card = tostring(a.name) };
+			end
+		end
+		return out;
+	end,
+};
+
+-- A spell, jewel or armor piece new in your build, or gone up, with the card it came from.
+local function Gains(kind)
+	local now = BUILD[kind]();
+	if not next(now) then
+		return; -- an empty line is the end screen clearing it, not the build lost
+	end
+	if kind ~= "spell" then
+		KeepKit();
+	end
+	local before = had[kind];
+	had[kind] = now;
+	run.gains = run.gains or {};
+	-- the first line after a /reload in a run: where the build stands, not gains
+	if not before and quiet[kind] then
+		quiet[kind] = nil;
+		return;
+	end
+	for id, e in pairs(now) do
+		local o = before and before[id];
+		if (not o or e.lv > o.lv) and getn(run.gains) < CO.MAX_GAINS then
+			local g = { t = PlayNow(), kind = kind, id = id, act = o and "up" or "new", rank = e.rank, from = o and o.rank or nil,
+				rarity = e.rarity, ilvl = e.ilvl };
+			if o and o.text and e.text and o.text ~= e.text then
+				g.fromText, g.text = o.text, e.text;
+			end
+			local c = chosen[e.card];
+			if c then
+				chosen[e.card], g.card = nil, c;
+			end
+			table.insert(run.gains, g);
+		end
+	end
+end
+CO.Gains = Gains;
+
+-- Health, shield, damage taken, level, kills and gold, every 5 s of the run.
+local function Vitals()
+	local r = AZS_RUN or {};
+	local function N(k)
+		return floor((tonumber(r[k]) or 0) + 0.5);
+	end
+	run.tlv = run.tlv or {};
+	local b = Bucket(PlayNow());
+	for i = getn(run.tlv) + 1, b - 1 do
+		run.tlv[i] = run.tlv[i - 1] or "";
+	end
+	run.tlv[b] = string.format("%d,%d,%d,%d,%d,%d,%d,%d", N("hp"), N("hpm"), N("sh"), N("taken"), N("lvl"), N("kills"), N("gold"), N("bsh"));
+	if (tonumber(r.endless) or 0) > 0 then
+		run.mode = "endless";
+	elseif (tonumber(r.hunt) or 0) > 0 then
+		run.mode = "hunt";
+	end
+end
+CO.Vitals = Vitals;
+
+-- A rift's bosses aren't in the schedule: only their banners tell of them ("boss" as one comes,
+-- "bossdead" as it falls). Its fight is kept once it falls, its damage worked out from the timeline.
+local function OnBanner(b)
+	if type(b) ~= "table" or not b.name or b.name == "" then
+		return;
+	end
+	for _, s in ipairs(AZS_SCHEDULE or {}) do
+		if tostring(s.name) == b.name then
+			return;
+		end
+	end
+	if b.kind == "boss" and not riftUp[b.name] then
+		riftUp[b.name] = { at = RunNow(), pat = PlayNow() };
+	elseif b.kind == "bossdead" and riftUp[b.name] then
+		local u = riftUp[b.name];
+		riftUp[b.name] = nil;
+		local dmg = 0;
+		for i = Bucket(u.pat), Bucket(PlayNow()) do
+			dmg = dmg + (run.tl[i] or 0) * CO.STEP;
+		end
+		table.insert(run.bosses, { name = b.name, at = u.at, pat = u.pat, secs = max(0, RunNow() - u.at), dmg = floor(dmg + 0.5),
+			skills = {}, rift = true, killed = true });
+	end
+end
+CO.OnBanner = OnBanner;
+
 -- ─── the journal ──────────────────────────────────────────────────────────────────────────────
 
 Journal = function(prefix, msg)
@@ -1548,9 +1904,9 @@ end
 CO.Journal = Journal;
 
 local HANDLE = {
-	AZSSPELLS = OnSpells, AZSSTATS = OnStats, AZSCRITS = OnCrits, AZSDEATH = OnDeath, AZSUNITS = OnUnits,
+	AZSSPELLS = function(m) OnSpells(m); Gains("spell"); end, AZSSTATS = OnStats, AZSCARDS = OnCards, AZSCRITS = OnCrits, AZSDEATH = OnDeath, AZSUNITS = OnUnits,
 	AZSBUFFS = OnBuffs, AZSPLAYERBUFFS = OnPlayerBuffs, AZSDEBUFFS = OnDebuffs,
-	AZSGEAR = OnBuild("gear"), AZSARMOR = OnBuild("armor"), AZSPOWERS = OnBuild("powers"), AZSSET = OnBuild("set"),
+	AZSGEAR = function(m) OnBuild("gear")(m); Gains("gear"); end, AZSARMOR = function(m) OnBuild("armor")(m); Gains("armor"); end, AZSPOWERS = OnBuild("powers"), AZSSET = OnBuild("set"),
 	AZSTRINKET = OnBuild("trinket"),
 	AZSMETER = OnDamage, AZSHEAL = OnHeal, AZSBOSSDMG = OnBossDamage,
 	AZSGROUP = function(m) OnGroup(m, false); end, AZSGROUPHEAL = function(m) OnGroup(m, true); end,
@@ -1559,7 +1915,7 @@ local HANDLE = {
 	AZSTAKEN = function(m) run.takenSrc = List(m, { "source", "dmg" }); end,
 	AZSSHIELDS = function(m) run.shields = List(m, { "name", "shield" }); end,
 	AZSMETERAMP = function(m) run.amp = List(m, { "name", "dmg", "dps", "share", "proc", "spell" }); end,
-	AZSRUN = function() run.last = Copy(AZS_RUN, 1); run.secs = max(run.secs or 0, RunNow()); run.level = tonumber(AZS_RUN and AZS_RUN.lvl) or run.level; OnLevel(); end,
+	AZSRUN = function() run.last = Copy(AZS_RUN, 1); run.secs = max(run.secs or 0, RunNow()); run.level = tonumber(AZS_RUN and AZS_RUN.lvl) or run.level; OnLevel(); Vitals(); end,
 };
 
 -- One line from the game: recorded, then worked into the record.
@@ -1631,6 +1987,14 @@ function CO.Hook()
 			pcall(OnEffect, msg);
 		end
 	end);
+	-- the banners (a rift's bosses are known only by them)
+	if type(AZS_RegisterBannerHandler) == "function" then
+		AZS_RegisterBannerHandler(function(b)
+			if Check() then
+				pcall(OnBanner, b);
+			end
+		end);
+	end
 	-- your own commands (a card picked): read as they go out, never changed
 	if type(hooksecurefunc) == "function" and type(SendAddonMessage) == "function" then
 		hooksecurefunc("SendAddonMessage", function(prefix, msg)

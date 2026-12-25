@@ -29,7 +29,7 @@ local sqrt, sin, cos, atan2, abs, min, max, floor, ceil = math.sqrt, math.sin, m
 	math.min, math.max, math.floor, math.ceil;
 local PI = math.pi;
 
-LW.VERSION = "1.29";
+LW.VERSION = "1.30";
 
 -- How far a new guardian's spot must be from the hero and from every lair held (tick_lairs' 50.0).
 local SPACING = 50;
@@ -151,6 +151,7 @@ local DEFAULTS = {
 	meterRows = 8,          -- lines shown (the mouse wheel scrolls the rest)
 	meterScale = 1,         -- its size
 	meterLocked = false,    -- can't be dragged
+	meterPets = "pet",      -- a pet's, summon's or item's damage, one line: "pet" named as the game's meter names it (Treant), "spell" as the spell its hits come as (Force of Nature)
 	-- the "enemies cannot reach you" warning (Reach.lua): a countdown to the pull
 	reachTimer = true,      -- show it
 	reachSecs = 0,          -- your own time for the pull (0: the game's 3 s)
@@ -193,6 +194,10 @@ local DEFAULTS = {
 	orbIconAlpha = 1,
 	orbRing = false,        -- the ring
 	orbRingYd = 1,          -- its radius
+	orbSound = true,        -- a sound as you pick orbs up (1.30.05; on the Sounds page since 1.30.06)
+	orbSoundWhich = "coin", -- which: coin, ping, ready, warning or own (orbSoundFile)
+	orbSoundEach = false,   -- once for all picked up at once (false), or once for every orb (true)
+	orbSoundFile = "orb.ogg", -- your own: file names as for a skill (in LairWatch's Sounds folder, or a game sound's path)
 	-- the chests (Chests.lua): a ring on each, the cursed chest's time left, and a movable timer
 	-- for each kind with an optional arrow to the nearest
 	chestCacheRing = true,   -- a ring round each cache (its price over it)
@@ -2046,7 +2051,8 @@ local function Help()
 	Print("  spots [forget] — where lairs have come, per arena; lock / unlock the panel; alpha <0.1-1>; status — what it sees; reset — the default settings");
 	Print(string.format("  tele [on | off | status] — your skills' telegraphs %s; tele alone opens their window", OnOff(CFG.tele)));
 	Print("  sound [on | off | status] — your own sounds for skills; sound alone opens the Sounds page");
-	Print(string.format("  meter [damage | bosses | healing | taken | lock | unlock | reset] — the meter window %s", OnOff(CFG.meterShow)));
+	Print("  video [on | off | status] — the game's video settings per map; video alone opens its page");
+	Print(string.format("  meter [damage | bosses | healing | taken | overkill | lock | unlock | reset] — the meter window %s", OnOff(CFG.meterShow)));
 	Print(string.format("  splits [lock | unlock | reset] — the splits window %s; pb [clear] — your best runs", OnOff(CFG.splitsShow)));
 	Print("  dps [probe | clear] — the damage log: this run so far, what the client lets it see, or forget every run");
 	Print("  again — restart the run (ends it as a loss and starts it over); a key for it is in Key Bindings > Lair Watch");
@@ -2314,6 +2320,17 @@ SlashCmdList["LAIRWATCH"] = function(msg)
 	elseif cmd == "frostfall" then
 		if LW.frostfall then
 			LW.frostfall.Status(Print, arg);
+		end
+	elseif cmd == "video" then
+		if not LW.video then
+			Print("per-map video isn't loaded.");
+		elseif arg == "status" then
+			LW.video.Status(Print);
+		elseif arg == "on" or arg == "off" then
+			LW.video.SetOn(arg == "on");
+			Print("per-map video " .. OnOff(arg == "on") .. ".");
+		elseif LW.options and LW.options.Show then
+			LW.options.Show("video");
 		end
 	elseif cmd == "orbs" or cmd == "orb" then
 		if LW.orbs then

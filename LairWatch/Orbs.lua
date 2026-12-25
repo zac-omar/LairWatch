@@ -7,6 +7,12 @@
 -- creature entry: an entry first seen in twos or more (an elite drops 3, a guardian 5) within a few
 -- yards of where an elite or guardian (rank 1 or more in the same list) has just died is the orb's,
 -- learned once and kept (LairWatchDB.orbEntries). Until then nothing is marked.
+--
+-- 1.30.05: a sound as you pick orbs up. The game sends no line for a pickup, so it's told from the
+-- list: an orb that's gone from it while you stood within a few yards of where it last was (an orb
+-- flies to you and goes as it reaches you), in a run being played. One sound for every orb picked up
+-- within the same moment (an elite's 3 at once), or (1.30.06, if you want) one for every orb, a
+-- moment apart. Its settings are on the Sounds page.
 
 LairWatch = LairWatch or {};
 local LW = LairWatch;
@@ -26,6 +32,16 @@ OB.MAX_RINGS = 40;
 OB.NEAR = 8;            -- yd from where the elite died
 OB.SOON = 3;            -- seconds after it died
 OB.LEARN_AT = 2;        -- that many of one entry
+OB.PICK = 6;            -- yd from you to where an orb last was, for its going to be your pickup
+-- the sounds to choose from: the game's own (PlaySound), or your own file
+OB.SOUNDS = {
+	{ "coin", "Coins", "LOOTWINDOWCOINSOUND" },
+	{ "ping", "Ping", "MapPing" },
+	{ "ready", "Ready check", "ReadyCheck" },
+	{ "warning", "Raid warning", "RaidWarning" },
+	{ "own", "Your own", nil },
+};
+OB.EACH_GAP = 0.09;     -- sec between an orb's sound and the next's (every orb)
 
 local NAMES = {
 	["Rift Orb"] = true, ["Risskugel"] = true, ["Orbe de grieta"] = true, ["Orbe de faille"] = true,
@@ -56,6 +72,7 @@ local tally = {};       -- entry -> count of new ones near a death
 local firstSeen = {};   -- entry -> "death" when its first sighting this session was by a fresh death, else "elsewhere"
 local readAt = nil;
 local list = {};        -- the orbs now: { x, y, z, h }
+local orbsAt = {};      -- guid -> { x, y } of each orb at the last read
 OB.list = list;
 
 local function Dist2(a, x, y)
@@ -142,16 +159,67 @@ function OB.Read()
 			firstSeen[entry] = "elsewhere";
 		end
 		if orb and u.alive ~= false then
-			table.insert(list, { x = x, y = y, z = z, h = tonumber(u.height) or tonumber(u.h) });
+			table.insert(list, { x = x, y = y, z = z, h = tonumber(u.height) or tonumber(u.h), guid = u.guid });
 		end
 	end
+	-- the orbs gone since the last read: yours where you stood by where it was, in a run being played
+	local nowOrbs = {};
+	for _, o in ipairs(list) do
+		nowOrbs[o.guid] = { x = o.x, y = o.y };
+	end
+	local phase = type(AZS_GetPhase) == "function" and AZS_GetPhase() or (AZS_RUN and AZS_RUN.ph);
+	local hx, hy;
+	if type(AZS_UnitWorldPosition) == "function" then
+		local px, py = AZS_UnitWorldPosition("player");
+		hx, hy = tonumber(px), tonumber(py);
+	end
+	local picked = 0;
+	if phase == "playing" and hx and hy then
+		for guid, o in pairs(orbsAt) do
+			if not nowOrbs[guid] and Dist2(o, hx, hy) <= OB.PICK * OB.PICK then
+				picked = picked + 1;
+			end
+		end
+	end
+	if picked > 0 then
+		OB.picked = (OB.picked or 0) + picked;
+		OB.pickedAt = now;
+	end
+	orbsAt = nowOrbs;
 	seen, elites = nowSeen, nowElites;
 	seen.ready = true;
 	return list;
 end
 
 function OB.NewRun()
-	seen, elites, deaths, tally = {}, {}, {}, {};
+	seen, elites, deaths, tally, orbsAt = {}, {}, {}, {}, {};
+	OB.heard = OB.picked;
+end
+
+-- Plays the pickup sound chosen (on the channel the Sounds page uses); true if the game took it.
+function OB.PlayPickup(which)
+	local cfg = LW.Settings();
+	which = which or (cfg and cfg.orbSoundWhich) or "coin";
+	local channel = LW.Sounds and LW.Sounds.DB and LW.Sounds.DB().channel or "Master";
+	for _, s in ipairs(OB.SOUNDS) do
+		if s[1] == which then
+			if s[3] and type(PlaySound) == "function" then
+				local ok = pcall(PlaySound, s[3], channel);
+				OB.lastSound = { which = which, ok = ok };
+				return ok;
+			elseif not s[3] and type(PlaySoundFile) == "function" and LW.Sounds then
+				-- your own: typed as a skill's (one or several file names, or a game sound's path)
+				local path = LW.Sounds.Path(LW.Sounds.Pick("rift_orb", cfg and cfg.orbSoundFile or "orb.ogg"));
+				if not path then
+					return false;
+				end
+				local ok, played = pcall(PlaySoundFile, path, channel);
+				OB.lastSound = { which = which, ok = ok and played ~= false };
+				return ok and played ~= false;
+			end
+		end
+	end
+	return false;
 end
 OB.firstSeen = function() return firstSeen; end
 
@@ -160,10 +228,36 @@ OB.firstSeen = function() return firstSeen; end
 local RH = {};
 function OB.Frame()
 	local cfg = LW.Settings();
-	if not (cfg and cfg.enabled and (cfg.orbIcon or cfg.orbRing) and LW.Active and LW.Active()) then
+	if not (cfg and cfg.enabled and (cfg.orbIcon or cfg.orbRing or cfg.orbSound) and LW.Active and LW.Active()) then
 		return;
 	end
 	local orbs = OB.Read();
+	-- orbs picked up since the last sound: one sound for them all, or one for each, a moment apart
+	local now = GetTime();
+	if (OB.picked or 0) > (OB.heard or 0) then
+		local n = OB.picked - (OB.heard or 0);
+		OB.heard = OB.picked;
+		if cfg.orbSound then
+			OB.queue = (OB.queue or 0) + (cfg.orbSoundEach and n or 1);
+			if not cfg.orbSoundEach then
+				OB.queue = min(OB.queue, 1);
+			end
+		end
+	elseif (OB.picked or 0) < (OB.heard or 0) then
+		OB.heard = OB.picked;
+	end
+	if (OB.queue or 0) > 0 and (not OB.playedAt or now - OB.playedAt >= OB.EACH_GAP or now < OB.playedAt) then
+		OB.queue = OB.queue - 1;
+		OB.playedAt = now;
+		if cfg.orbSound then
+			OB.PlayPickup(cfg.orbSoundWhich);
+		else
+			OB.queue = 0;
+		end
+	end
+	if not (cfg.orbIcon or cfg.orbRing) then
+		return;
+	end
 	if getn(orbs) == 0 then
 		return;
 	end

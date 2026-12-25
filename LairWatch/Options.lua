@@ -25,12 +25,24 @@ local BACKDROP = {
 	tile = true, tileSize = 16, edgeSize = 16,
 	insets = { left = 4, right = 4, top = 4, bottom = 4 },
 };
+-- Every box, button and list: a flat fill with a one-pixel edge (the client's plain white texture,
+-- tinted), crisp at any interface scale.
 local FLAT = {
-	bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
-	edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-	tile = true, tileSize = 8, edgeSize = 10,
-	insets = { left = 2, right = 2, top = 2, bottom = 2 },
+	bgFile = "Interface\\Buttons\\WHITE8X8",
+	edgeFile = "Interface\\Buttons\\WHITE8X8",
+	tile = false, tileSize = 0, edgeSize = 1,
+	insets = { left = 1, right = 1, top = 1, bottom = 1 },
 };
+-- The window's colours: a dark slate, a violet accent, and text in three strengths.
+local THEME = {
+	bg = { 0.043, 0.045, 0.058, 0.97 }, edge = { 0.2, 0.21, 0.27, 1 },
+	card = { 0.072, 0.075, 0.095, 1 }, cardEdge = { 0.15, 0.155, 0.195, 1 },
+	button = { 0.13, 0.135, 0.17, 1 }, buttonEdge = { 0.23, 0.24, 0.3, 1 },
+	accent = { 0.75, 0.55, 1, 1 }, accentFill = { 0.3, 0.2, 0.48, 1 }, hover = { 0.88, 0.76, 1, 1 },
+	text = { 0.93, 0.93, 0.96 }, soft = { 0.68, 0.69, 0.75 }, faint = { 0.47, 0.48, 0.55 },
+	on = { 0.36, 0.86, 0.5 }, warn = { 1, 0.62, 0.25 },
+};
+O.THEME = THEME;
 O.BACKDROP, O.FLAT = BACKDROP, FLAT;
 local PRESETS = {
 	{ 1, 0.25, 0.25 }, { 1, 0.6, 0.15 }, { 1, 0.95, 0.3 }, { 0.35, 1, 0.35 },
@@ -63,6 +75,7 @@ local ICONS = {
 	targetbar = "Interface\\Icons\\Ability_Hunter_SniperShot",
 	sounds = "Interface\\Icons\\INV_Misc_Drum_02",
 	icons = "Interface\\Icons\\Spell_Holy_BorrowedTime",
+	video = "Interface\\Icons\\Spell_Nature_Sentinal",
 	class = "Interface\\Icons\\INV_Misc_QuestionMark",
 	addon = "Interface\\Icons\\Ability_Hunter_Pathfinding",   -- a compass rose
 };
@@ -88,6 +101,7 @@ local ui = {};          -- the window's parts
 O.ui = ui;
 
 local ShowPage;         -- below; the tabs call it
+local HEADINGS_REF;     -- each page's icon, title and line (HEADINGS, below), for the search
 
 local function Cfg()
 	return (LW.Settings());
@@ -206,8 +220,8 @@ local function Button(parent, text, w, h, onClick)
 	b:SetWidth(w);
 	b:SetHeight(h);
 	b:SetBackdrop(FLAT);
-	b:SetBackdropColor(0.12, 0.12, 0.16, 0.95);
-	b:SetBackdropBorderColor(0.4, 0.4, 0.5, 1);
+	b:SetBackdropColor(0.13, 0.135, 0.17, 1);
+	b:SetBackdropBorderColor(0.23, 0.24, 0.3, 1);
 	b.text = Label(b, text);
 	b.text:SetPoint("CENTER", b, "CENTER", 0, 0);
 	-- wide enough for its text
@@ -215,12 +229,22 @@ local function Button(parent, text, w, h, onClick)
 		b:SetWidth(max(w, (b.text:GetStringWidth() or 0) + 16));
 	end
 	b:SetScript("OnClick", onClick);
-	b:SetScript("OnEnter", function() b:SetBackdropBorderColor(1, 0.82, 0, 1); end);
+	-- a control in a settings row carries the row's tip
+	b.tipRow = parent and parent.isRow and parent or nil;
+	b:SetScript("OnEnter", function()
+		b:SetBackdropBorderColor(0.88, 0.76, 1, 1);
+		if b.tipRow and O.ShowTip then
+			O.ShowTip(b.tipRow, b);
+		end
+	end);
 	b:SetScript("OnLeave", function()
 		if b.active then
 			b:SetBackdropBorderColor(0.75, 0.55, 1, 1);
 		else
-			b:SetBackdropBorderColor(0.4, 0.4, 0.5, 1);
+			b:SetBackdropBorderColor(0.23, 0.24, 0.3, 1);
+		end
+		if b.tipRow and O.HideTip then
+			O.HideTip(b.tipRow);
 		end
 	end);
 	return b;
@@ -230,11 +254,17 @@ O.Button = Button;
 local function SetActive(b, on)
 	b.active = on;
 	if on then
-		b:SetBackdropColor(0.3, 0.18, 0.45, 0.95);
+		b:SetBackdropColor(0.3, 0.2, 0.48, 1);
 		b:SetBackdropBorderColor(0.75, 0.55, 1, 1);
+		if b.text then
+			b.text:SetTextColor(1, 1, 1);
+		end
 	else
-		b:SetBackdropColor(0.12, 0.12, 0.16, 0.95);
-		b:SetBackdropBorderColor(0.4, 0.4, 0.5, 1);
+		b:SetBackdropColor(0.13, 0.135, 0.17, 1);
+		b:SetBackdropBorderColor(0.23, 0.24, 0.3, 1);
+		if b.text then
+			b.text:SetTextColor(0.8, 0.81, 0.86);
+		end
 	end
 end
 
@@ -242,8 +272,8 @@ end
 local function Box(parent)
 	local f = CreateFrame("Frame", nil, parent);
 	f:SetBackdrop(FLAT);
-	f:SetBackdropColor(0, 0, 0, 0.35);
-	f:SetBackdropBorderColor(0.3, 0.3, 0.38, 1);
+	f:SetBackdropColor(0.072, 0.075, 0.095, 1);
+	f:SetBackdropBorderColor(0.15, 0.155, 0.195, 1);
 	return f;
 end
 
@@ -415,16 +445,64 @@ O.EditColor = EditColor;
 -- change on their own (panel.live).
 
 -- A row: its label on the left, the caller fills the rest. `when(def)` says whether it shows.
+-- The tip for a row (hovering its label or any of its controls): its label, then what it does.
+function O.ShowTip(row, owner)
+	if row.hl then
+		row.hl:Show();
+	end
+	local tip = row.tip;
+	if type(tip) == "function" then
+		tip = tip();
+	end
+	if not (tip and tip ~= "") or not GameTooltip then
+		return;
+	end
+	GameTooltip:SetOwner(owner or row, "ANCHOR_CURSOR");
+	local title = row.tipTitle or (row.label and row.label:GetText());
+	if title and title ~= "" then
+		GameTooltip:AddLine(title, 1, 1, 1);
+	end
+	GameTooltip:AddLine(tip, 0.78, 0.79, 0.85, true);
+	GameTooltip:Show();
+	O.tipRow = row;
+end
+function O.HideTip(row)
+	if row and row.hl then
+		row.hl:Hide();
+	end
+	if GameTooltip and O.tipRow then
+		GameTooltip:Hide();
+		O.tipRow = nil;
+	end
+end
+
 local function Row(panel, label, when, h)
 	local row = CreateFrame("Frame", nil, panel);
-	row.height = h or 20;
+	row.height = h or 22;
 	row:SetHeight(row.height);
+	row.isRow, row.panel = true, panel;
+	-- a soft band behind the row under the mouse
+	row.hl = Piece(row:CreateTexture(nil, "BACKGROUND"));
+	row.hl:SetVertexColor(1, 1, 1, 0.035);
+	row.hl:SetPoint("TOPLEFT", row, "TOPLEFT", -6, 1);
+	row.hl:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", 6, -1);
+	row.hl:Hide();
 	row.label = Label(row, label);
-	row.label:SetTextColor(0.8, 0.8, 0.85);
-	row.label:SetPoint("TOPLEFT", row, "TOPLEFT", 0, -4);
+	row.label:SetTextColor(0.82, 0.83, 0.88);
+	row.label:SetPoint("TOPLEFT", row, "TOPLEFT", 0, -5);
 	row.label:SetWidth(CX - 6);
 	row.label:SetJustifyH("LEFT");
 	row.when = when;
+	row:EnableMouse(true);
+	-- (the wheel over a row scrolls its page)
+	row:EnableMouseWheel(true);
+	row:SetScript("OnMouseWheel", function(_, delta)
+		if panel.Scroll then
+			panel.Scroll(delta);
+		end
+	end);
+	row:SetScript("OnEnter", function() O.ShowTip(row); end);
+	row:SetScript("OnLeave", function() O.HideTip(row); end);
 	table.insert(panel.rows, row);
 	return row;
 end
@@ -432,14 +510,43 @@ end
 -- A heading over the rows after it, hidden when they all are.
 local function Section(panel, title)
 	local row = CreateFrame("Frame", nil, panel);
-	row.height, row.section = 26, true;
+	row.height, row.section = 30, true;
 	row:SetHeight(row.height);
+	row.isRow, row.panel = true, panel;
 	row.text = Label(row, string.upper(title), "GameFontNormalSmall");
-	row.text:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 6);
-	local rule = Rule(row, 0.15);
+	row.text:SetTextColor(0.75, 0.55, 1);
+	row.text:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 7);
+	local rule = Rule(row, 0.08);
 	rule:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 2);
 	rule:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", 0, 2);
+	-- the section's notes (Text rows marked as notes) as a tip on a small (i) beside its heading
+	row.notes = {};
+	row.info = CreateFrame("Button", nil, row);
+	row.info:SetWidth(16);
+	row.info:SetHeight(16);
+	row.info:SetPoint("LEFT", row.text, "RIGHT", 6, 0);
+	row.info.ring = Piece(row.info:CreateTexture(nil, "ARTWORK"));
+	row.info.ring:SetTexture(ROUND);
+	row.info.ring:SetVertexColor(0.3, 0.22, 0.45, 1);
+	row.info.ring:SetAllPoints(row.info);
+	row.info.text = Label(row.info, "i", "GameFontHighlightSmall");
+	row.info.text:SetPoint("CENTER", row.info, "CENTER", 0, 0);
+	row.info:Hide();
+	row.tipTitle = title;
+	row.tip = function()
+		local out = {};
+		for i = 1, getn(row.notes) do
+			local t = row.notes[i]();
+			if t and t ~= "" then
+				table.insert(out, t);
+			end
+		end
+		return table.concat(out, "\n\n");
+	end;
+	row.info:SetScript("OnEnter", function() O.ShowTip(row, row.info); end);
+	row.info:SetScript("OnLeave", function() O.HideTip(row); end);
 	table.insert(panel.rows, row);
+	panel.lastSection = row;
 	return row;
 end
 
@@ -449,6 +556,9 @@ local function Layout(panel)
 	local rows, shown = panel.rows, {};
 	for i = 1, getn(rows) do
 		shown[i] = rows[i].section or not rows[i].when or rows[i].when(selected);
+		if rows[i].noteOnly then
+			shown[i] = false;
+		end
 	end
 	for i = 1, getn(rows) do
 		if rows[i].section then
@@ -462,18 +572,38 @@ local function Layout(panel)
 	end
 	local top, bottom, off = panel.top, panel.floor or -100000, panel.offset or 0;
 	local y = top + off;
+	-- on a wide page two switches in a row share it, side by side
+	local half = panel.wide and floor((panel.wide - 28) / 2) or nil;
+	local left;   -- a switch waiting for a partner on its right
 	for i = 1, getn(rows) do
 		local row = rows[i];
 		if shown[i] then
-			if y <= top + 0.5 and y - row.height >= bottom then
+			local x, rowY, w = 14, y, nil;
+			if half and row.kind == "check" then
+				if left then
+					x, rowY, w, left = 14 + half + 8, left.ly + off, half - 8, nil;
+				else
+					w, left = half - 8, row;
+				end
+			else
+				left = nil;
+			end
+			row.ly = rowY - off;
+			if rowY <= top + 0.5 and rowY - row.height >= bottom then
 				row:ClearAllPoints();
-				row:SetPoint("TOPLEFT", panel, "TOPLEFT", 14, y);
-				row:SetPoint("RIGHT", panel, "RIGHT", -14, 0);
+				row:SetPoint("TOPLEFT", panel, "TOPLEFT", x, rowY);
+				if w then
+					row:SetWidth(w);
+				else
+					row:SetPoint("RIGHT", panel, "RIGHT", -14, 0);
+				end
 				row:Show();
 			else
 				row:Hide();
 			end
-			y = y - row.height - 2;
+			if rowY == y then
+				y = y - row.height - 2;
+			end
 		else
 			row:Hide();
 		end
@@ -516,38 +646,50 @@ local function Page(name)
 	p:SetPoint("TOPLEFT", win, "TOPLEFT", NAV_W + 18, -TOP);
 	p:SetPoint("BOTTOMRIGHT", win, "BOTTOMRIGHT", -10, 10);
 	p.rows, p.refreshers, p.live, p.top, p.name = {}, {}, {}, -4, name;
+	p.wide = W - NAV_W - 28;   -- its width, for two switches to a row
 	p:Hide();
 	table.insert(O.panels, p);
 	return p;
 end
 
 -- A check box. `hint`: a line beside the box on what it does.
+-- A switch (on: violet with the knob right; off: grey with the knob left). `hint`: what it does,
+-- shown as the row's tip.
 local function Check(panel, label, when, get, set, hint, key)
 	local row = Row(panel, label, when);
-	local b = Button(row, "", 16, 16, function()
+	row.kind = "check";
+	local b = Button(row, "", 30, 16, function()
 		set(not get());
 		Done();
 	end);
 	b:SetPoint("LEFT", row, "LEFT", CX, 0);
+	b:SetBackdropColor(0.18, 0.185, 0.23, 1);
 	if hint then
+		-- (kept, hidden: the tip shows it)
 		local text = Label(row, hint);
-		text:SetTextColor(0.55, 0.55, 0.6);
-		text:SetPoint("LEFT", b, "RIGHT", 8, 0);
-		text:SetPoint("RIGHT", row, "RIGHT", 0, 0);
-		text:SetJustifyH("LEFT");
+		text:Hide();
 		row.hint = text;
+		row.tip = hint;
 	end
-	local mark = Piece(b:CreateTexture(nil, "OVERLAY"));
-	mark:SetVertexColor(0.75, 0.55, 1, 1);
-	mark:SetWidth(8);
-	mark:SetHeight(8);
-	mark:SetPoint("CENTER", b, "CENTER", 0, 0);
-	b.mark, b.key, row.box, row.key, row.get = mark, key, b, key, get;
+	local mark = Piece(b:CreateTexture(nil, "ARTWORK"));
+	mark:SetVertexColor(0.55, 0.38, 0.9, 1);
+	mark:SetPoint("TOPLEFT", b, "TOPLEFT", 1, -1);
+	mark:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -1, 1);
+	local knob = b:CreateTexture(nil, "OVERLAY");
+	knob:SetTexture(ROUND);
+	knob:SetWidth(12);
+	knob:SetHeight(12);
+	b.mark, b.knob, b.key, row.box, row.key, row.get = mark, knob, key, b, key, get;
 	table.insert(panel.refreshers, function()
+		knob:ClearAllPoints();
 		if get() then
 			mark:Show();
+			knob:SetVertexColor(1, 1, 1, 1);
+			knob:SetPoint("RIGHT", b, "RIGHT", -2, 0);
 		else
 			mark:Hide();
+			knob:SetVertexColor(0.55, 0.56, 0.62, 1);
+			knob:SetPoint("LEFT", b, "LEFT", 2, 0);
 		end
 	end);
 	return row;
@@ -582,7 +724,7 @@ local function Choice(panel, label, when, choices, get, set, key)
 				b:SetWidth(w);
 				b:ClearAllPoints();
 				b:SetPoint("LEFT", row, "LEFT", x, 0);
-				x = x + w + 4;
+				x = x + w - 1;
 				SetActive(b, get() == ch[1]);
 				b:Show();
 			else
@@ -773,9 +915,9 @@ local function Stepper(panel, label, when, get, set, step, lo, hi, fmt, key)
 	if box.SetFontObject and GameFontHighlightSmall then
 		box:SetFontObject(GameFontHighlightSmall);
 	end
-	box:SetWidth(100);
+	box:SetWidth(78);
 	box:SetHeight(18);
-	box:SetPoint("LEFT", row, "LEFT", CX + 26, 0);
+	box:SetPoint("LEFT", row, "LEFT", CX + 18, 0);
 	box:SetBackdrop(FLAT);
 	box:SetBackdropColor(0.05, 0.05, 0.08, 0.95);
 	box:SetBackdropBorderColor(0.75, 0.55, 1, 1);
@@ -820,17 +962,33 @@ local function Stepper(panel, label, when, get, set, step, lo, hi, fmt, key)
 	row:SetScript("OnHide", function() box.Close(nil, true); end);
 	-- the number itself is the button that opens it
 	local hit = CreateFrame("Button", nil, row);
-	hit:SetWidth(104);
+	hit:SetWidth(78);
 	hit:SetHeight(18);
-	hit:SetPoint("LEFT", row, "LEFT", CX + 24, 0);
+	hit:SetPoint("LEFT", row, "LEFT", CX + 18, 0);
+	-- the number's field, between - and +
+	local field = Piece(row:CreateTexture(nil, "BORDER"));
+	field:SetVertexColor(0.03, 0.032, 0.045, 1);
+	field:SetWidth(78);
+	field:SetHeight(16);
+	field:SetPoint("LEFT", row, "LEFT", CX + 18, 0);
 	hit:SetScript("OnEnter", function()
 		value:SetTextColor(0.85, 0.7, 1);
-		GameTooltip:SetOwner(hit, "ANCHOR_RIGHT");
-		GameTooltip:AddLine("Click to type a number", 1, 1, 1);
+		if row.hl then
+			row.hl:Show();
+		end
+		GameTooltip:SetOwner(hit, "ANCHOR_CURSOR");
+		if row.tip then
+			GameTooltip:AddLine(row.label:GetText() or "", 1, 1, 1);
+			GameTooltip:AddLine(type(row.tip) == "function" and row.tip() or row.tip, 0.78, 0.79, 0.85, true);
+		end
+		GameTooltip:AddLine("Click to type a number", 0.6, 0.6, 0.66);
 		GameTooltip:Show();
 	end);
 	hit:SetScript("OnLeave", function()
 		value:SetTextColor(1, 1, 1);
+		if row.hl then
+			row.hl:Hide();
+		end
 		GameTooltip:Hide();
 	end);
 	hit:SetScript("OnClick", function()
@@ -852,12 +1010,82 @@ local function Stepper(panel, label, when, get, set, step, lo, hi, fmt, key)
 			box.Close(nil, true);
 		end
 	end);
-	local minus = Button(row, "-", 20, 18, function() Nudge(-1); end);
+	local minus = Button(row, "-", 19, 18, function() Nudge(-1); end);
 	minus:SetPoint("LEFT", row, "LEFT", CX, 0);
-	value:SetPoint("LEFT", row, "LEFT", CX + 24, 0);
-	value:SetWidth(104);
-	local plus = Button(row, "+", 20, 18, function() Nudge(1); end);
-	plus:SetPoint("LEFT", row, "LEFT", CX + 132, 0);
+	value:SetPoint("LEFT", row, "LEFT", CX + 18, 0);
+	value:SetWidth(78);
+	local plus = Button(row, "+", 19, 18, function() Nudge(1); end);
+	plus:SetPoint("LEFT", row, "LEFT", CX + 95, 0);
+	-- a slider track beside it: where the value sits in its range; click or drag on it to set it
+	local track = CreateFrame("Button", nil, row);
+	track:SetWidth(110);
+	track:SetHeight(14);
+	track:SetPoint("LEFT", row, "LEFT", CX + 124, 0);
+	track.tipRow = row;
+	track.bar = Piece(track:CreateTexture(nil, "BACKGROUND"));
+	track.bar:SetVertexColor(0.2, 0.205, 0.25, 1);
+	track.bar:SetHeight(4);
+	track.bar:SetPoint("LEFT", track, "LEFT", 0, 0);
+	track.bar:SetPoint("RIGHT", track, "RIGHT", 0, 0);
+	track.fill = Piece(track:CreateTexture(nil, "ARTWORK"));
+	track.fill:SetVertexColor(0.6, 0.42, 0.95, 1);
+	track.fill:SetHeight(4);
+	track.fill:SetPoint("LEFT", track, "LEFT", 0, 0);
+	track.knob = track:CreateTexture(nil, "OVERLAY");
+	track.knob:SetTexture(ROUND);
+	track.knob:SetWidth(10);
+	track.knob:SetHeight(10);
+	track.knob:SetVertexColor(1, 1, 1, 1);
+	local function Frac()
+		local v = get() or lo;
+		return (hi > lo) and max(0, min(1, (v - lo) / (hi - lo))) or 0;
+	end
+	local function Paint()
+		local f = Frac();
+		track.fill:SetWidth(max(1, f * 110));
+		track.knob:ClearAllPoints();
+		track.knob:SetPoint("CENTER", track, "LEFT", f * 110, 0);
+	end
+	-- the value under the cursor, on the step
+	local function AtCursor()
+		local x = GetCursorPosition();
+		local scale = (track.GetEffectiveScale and track:GetEffectiveScale()) or 1;
+		local left = track:GetLeft() or 0;
+		local f = max(0, min(1, (x / scale - left) / 110));
+		return max(lo, min(hi, floor((lo + f * (hi - lo)) / step + 0.5) * step));
+	end
+	track.SetAt = function()
+		local v = AtCursor();
+		if v ~= get() then
+			set(v);
+			Done();
+		end
+	end;
+	track:SetScript("OnMouseDown", function()
+		track.dragging = true;
+		track.SetAt();
+	end);
+	track:SetScript("OnMouseUp", function() track.dragging = false; end);
+	track:SetScript("OnUpdate", function()
+		if track.dragging then
+			if IsMouseButtonDown and not IsMouseButtonDown("LeftButton") then
+				track.dragging = false;
+			else
+				track.SetAt();
+			end
+		end
+	end);
+	track:SetScript("OnEnter", function()
+		track.knob:SetWidth(12);
+		track.knob:SetHeight(12);
+		O.ShowTip(row, track);
+	end);
+	track:SetScript("OnLeave", function()
+		track.knob:SetWidth(10);
+		track.knob:SetHeight(10);
+		O.HideTip(row);
+	end);
+	row.track, row.hit = track, hit;
 	row:EnableMouseWheel(true);
 	row:SetScript("OnMouseWheel", function(_, delta)
 		-- a panel with more than shows scrolls; else the wheel steps the number
@@ -868,6 +1096,7 @@ local function Stepper(panel, label, when, get, set, step, lo, hi, fmt, key)
 	end);
 	table.insert(panel.refreshers, function()
 		value:SetText(fmt(get()));
+		Paint();
 	end);
 	row.minus, row.plus, row.box, row.value, row.key, row.get, row.lo, row.hi = minus, plus, box, value, key, get, lo, hi;
 	row.Nudge = Nudge;
@@ -923,6 +1152,29 @@ end
 -- A text that keeps itself up to date (`get` four times a second), `h` tall for more lines.
 -- (`note`: in a check box's hint grey)
 local function Text(panel, label, when, get, h, note)
+	local command = type(label) == "string" and string.sub(label, 1, 1) == "/";
+	local sec = panel.lastSection;
+	if (note or command) and sec then
+		local row = Row(panel, label, when, h);
+		row.noteOnly = true;
+		row.text = Label(row, "");
+		row.text:Hide();
+		local function Note()
+			if when and not when(selected) then
+				return nil;
+			end
+			local t = get();
+			row.text:SetText(t);
+			if command then
+				return "|cffffffff" .. label .. "|r  " .. (t or "");
+			end
+			return t;
+		end
+		table.insert(sec.notes, Note);
+		sec.info:Show();
+		table.insert(panel.refreshers, function() row.text:SetText(get()); end);
+		return row;
+	end
 	local row = Row(panel, label, when, h);
 	local text = Label(row, "");
 	text:SetPoint("TOPLEFT", row, "TOPLEFT", CX, -4);
@@ -1071,22 +1323,25 @@ local function Many(d) return d.shape == "ground" or d.shape == "burst"; end
 -- ─── the tabs down the left side ─────────────────────────────────────────────────────────────
 
 -- Lair Watch's own pages, in the order their tabs stand; the telegraphs' come after them
-local NAV_PAGES = { "general", "guardians", "arena", "bosses", "meter", "herobar", "icons", "sounds" };
+local NAV_PAGES = { "general", "guardians", "arena", "bosses", "meter", "herobar", "icons", "sounds", "video" };
 O.NAV_PAGES = NAV_PAGES;
-local TAB_STEP = 23;  -- a tab and the gap under it (all of them fit above the version line)
+local TAB_STEP = 24;  -- a tab and the gap under it
 
 local function Tab(id, icon, text)
 	local b = CreateFrame("Button", nil, ui.nav);
 	b:SetWidth(NAV_W - 12);
 	b:SetHeight(TAB_STEP - 2);
 	b:SetBackdrop(FLAT);
+	b:SetBackdropColor(0, 0, 0, 0);
+	b:SetBackdropBorderColor(0, 0, 0, 0);
 	b.icon = b:CreateTexture(nil, "ARTWORK");
 	b.icon:SetTexture(icon);
-	b.icon:SetWidth(18);
-	b.icon:SetHeight(18);
-	b.icon:SetPoint("LEFT", b, "LEFT", 7, 0);
-	b.text = Label(b, text, "GameFontHighlight");
-	b.text:SetPoint("LEFT", b, "LEFT", 33, 0);
+	b.icon:SetWidth(16);
+	b.icon:SetHeight(16);
+	b.icon:SetPoint("LEFT", b, "LEFT", 9, 0);
+	b.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92);
+	b.text = Label(b, text, "GameFontHighlightSmall");
+	b.text:SetPoint("LEFT", b, "LEFT", 32, 0);
 	b.tag = Label(b, "");
 	b.tag:SetTextColor(0.55, 0.55, 0.6);
 	b.tag:SetPoint("RIGHT", b, "RIGHT", -8, 0);
@@ -1100,17 +1355,27 @@ local function Tab(id, icon, text)
 	b:SetScript("OnClick", function() ShowPage(id); end);
 	b:SetScript("OnEnter", function()
 		if page ~= id then
-			b:SetBackdropColor(1, 1, 1, 0.08);
+			b:SetBackdropColor(1, 1, 1, 0.05);
+		end
+		if b.tile then
+			GameTooltip:SetOwner(b, "ANCHOR_RIGHT");
+			GameTooltip:AddLine(CLASS_NAMES[id] or id, 1, 1, 1);
+			GameTooltip:AddLine(id == HeroClass() and "Your class's telegraphs" or "This class's telegraphs", 0.78, 0.79, 0.85);
+			GameTooltip:Show();
 		end
 	end);
 	b:SetScript("OnLeave", function()
 		if page ~= id then
 			b:SetBackdropColor(0, 0, 0, 0);
 		end
+		if b.tile then
+			GameTooltip:Hide();
+		end
 	end);
 	table.insert(ui.tabs, b);
 	return b;
 end
+
 
 -- Your class first, then the others in the game's order.
 local function ClassOrder()
@@ -1143,13 +1408,49 @@ local function ClassIcon(class)
 	return CLASS_ICONS[class] or ICONS.class;
 end
 
+-- A class's tab as a square tile of its icon, in a grid under Telegraphs; its name is the tip.
+local TILE = 30;
+local function ClassTile(class)
+	local b = Tab(class, ClassIcon(class), CLASS_NAMES[class]);
+	b.tile = true;
+	b:SetWidth(TILE);
+	b:SetHeight(TILE);
+	b.icon:ClearAllPoints();
+	b.icon:SetPoint("TOPLEFT", b, "TOPLEFT", 3, -3);
+	b.icon:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -3, 3);
+	b.icon:SetWidth(TILE - 6);
+	b.icon:SetHeight(TILE - 6);
+	b.text:Hide();
+	b.tag:Hide();
+	b.bar:Hide();
+	-- your class: a small dot in the corner
+	b.you = b:CreateTexture(nil, "OVERLAY");
+	b.you:SetTexture(ROUND);
+	b.you:SetWidth(8);
+	b.you:SetHeight(8);
+	b.you:SetPoint("TOPRIGHT", b, "TOPRIGHT", 1, 1);
+	b.you:SetVertexColor(0.36, 0.86, 0.5, 1);
+	b.you:Hide();
+	return b;
+end
+
+-- The tabs in groups: each group's heading (none for the first), then its pages; the classes come
+-- after Telegraphs as a grid of tiles, yours first.
+local NAV_GROUPS = {
+	{ nil, { "general" } },
+	{ "IN THE ARENA", { "guardians", "arena", "bosses" } },
+	{ "ON YOUR SCREEN", { "meter", "herobar", "icons", "sounds", "video" } },
+	{ "TELEGRAPHS", { "all" } },
+};
+O.NAV_GROUPS = NAV_GROUPS;
+local TILE_COLS = 4;
+
 local function BuildNav()
-	ui.nav = Box(win);
+	ui.nav = CreateFrame("Frame", nil, win);
 	ui.nav:SetWidth(NAV_W);
 	ui.nav:SetPoint("TOPLEFT", win, "TOPLEFT", 10, -52);
 	ui.nav:SetPoint("BOTTOMLEFT", win, "BOTTOMLEFT", 10, 10);
 	ui.tabs = {};
-	-- Lair Watch's own pages first, then the telegraphs: All telegraphs and each class
 	Tab("general", ICONS.general, "General");
 	Tab("guardians", ICONS.guardians, "Guardians");
 	Tab("arena", ICONS.arena, "Arena");
@@ -1158,18 +1459,25 @@ local function BuildNav()
 	Tab("herobar", ICONS.herobar, "Bars");
 	Tab("icons", ICONS.icons, "GhettoAuras");
 	Tab("sounds", ICONS.sounds, "Sounds");
-	ui.classHead = Label(ui.nav, "TELEGRAPHS", "GameFontNormalSmall");
+	Tab("video", ICONS.video, "Video per map");
+	ui.groupHeads = {};
+	for g = 1, getn(NAV_GROUPS) do
+		if NAV_GROUPS[g][1] then
+			local h = Label(ui.nav, NAV_GROUPS[g][1], "GameFontNormalSmall");
+			h:SetTextColor(0.47, 0.48, 0.55);
+			ui.groupHeads[g] = h;
+		end
+	end
+	ui.classHead = ui.groupHeads[getn(NAV_GROUPS)];
 	Tab("all", ICONS.all, "All telegraphs");
 	for i = 1, getn(CLASSES) do
-		local class = CLASSES[i];
-		local b = Tab(class, ClassIcon(class), CLASS_NAMES[class]);
-		local c = ClassColor(class);
-		b.text:SetTextColor(c[1], c[2], c[3]);
+		ClassTile(CLASSES[i]);
 	end
 	local v = Label(ui.nav, "");
-	v:SetTextColor(0.45, 0.45, 0.5);
-	v:SetPoint("BOTTOM", ui.nav, "BOTTOM", 0, 8);
-	-- the tabs in order, the chosen one marked; your class tagged "you"
+	v:SetTextColor(0.4, 0.41, 0.47);
+	v:SetPoint("BOTTOMLEFT", ui.nav, "BOTTOMLEFT", 8, 4);
+	ui.version = v;
+	-- the tabs in order, the chosen one marked; your class's tile dotted
 	table.insert(refreshers, function()
 		local myClass = HeroClass();
 		local byPage = {};
@@ -1177,35 +1485,54 @@ local function BuildNav()
 			local b = ui.tabs[i];
 			byPage[b.page] = b;
 			if b.page == page then
-				b:SetBackdropColor(0.75, 0.55, 1, 0.18);
-				b:SetBackdropBorderColor(0.75, 0.55, 1, 0.6);
-				b.bar:Show();
+				b:SetBackdropColor(0.75, 0.55, 1, b.tile and 0.25 or 0.14);
+				b:SetBackdropBorderColor(0.75, 0.55, 1, b.tile and 1 or 0);
+				if not b.tile then
+					b.bar:Show();
+					b.text:SetTextColor(1, 1, 1);
+				end
 			else
 				b:SetBackdropColor(0, 0, 0, 0);
-				b:SetBackdropBorderColor(0, 0, 0, 0);
+				b:SetBackdropBorderColor(b.tile and 0.2 or 0, b.tile and 0.21 or 0, b.tile and 0.27 or 0, b.tile and 1 or 0);
 				b.bar:Hide();
+				if not b.tile then
+					b.text:SetTextColor(0.75, 0.76, 0.81);
+				end
+			end
+			if b.tile then
+				b.you:Hide();
+				if b.page == myClass then
+					b.you:Show();
+				end
+				b.icon:SetDesaturated(b.page ~= page and b.page ~= myClass);
+				b.icon:SetAlpha((b.page == page or b.page == myClass) and 1 or 0.7);
 			end
 			b.tag:SetText(b.page == myClass and "you" or "");
 		end
-		v:SetText("Version " .. (LW.VERSION or "?"));
+		v:SetText("Lair Watch " .. (LW.VERSION or "?"));
 		local y = -6;
-		for _, id in ipairs(NAV_PAGES) do
-			byPage[id]:ClearAllPoints();
-			byPage[id]:SetPoint("TOPLEFT", ui.nav, "TOPLEFT", 6, y);
-			y = y - TAB_STEP;
+		for g = 1, getn(NAV_GROUPS) do
+			local h = ui.groupHeads[g];
+			if h then
+				y = y - 8;
+				h:ClearAllPoints();
+				h:SetPoint("TOPLEFT", ui.nav, "TOPLEFT", 10, y);
+				y = y - 16;
+			end
+			for _, id in ipairs(NAV_GROUPS[g][2]) do
+				local b = byPage[id];
+				b:ClearAllPoints();
+				b:SetPoint("TOPLEFT", ui.nav, "TOPLEFT", 6, y);
+				y = y - TAB_STEP;
+			end
 		end
-		ui.classHead:ClearAllPoints();
-		ui.classHead:SetPoint("TOPLEFT", ui.nav, "TOPLEFT", 12, y - 4);
-		y = y - 18;
-		byPage.all:ClearAllPoints();
-		byPage.all:SetPoint("TOPLEFT", ui.nav, "TOPLEFT", 6, y);
-		y = y - TAB_STEP;
+		y = y - 4;
 		local classes = ClassOrder();
 		for i = 1, getn(classes) do
 			local b = byPage[classes[i]];
+			local col, rowN = (i - 1) % TILE_COLS, floor((i - 1) / TILE_COLS);
 			b:ClearAllPoints();
-			b:SetPoint("TOPLEFT", ui.nav, "TOPLEFT", 6, y);
-			y = y - TAB_STEP;
+			b:SetPoint("TOPLEFT", ui.nav, "TOPLEFT", 8 + col * (TILE + 5), y - rowN * (TILE + 5));
 		end
 	end);
 end
@@ -1236,8 +1563,21 @@ local function Heading()
 	h:SetHeight(h.height);
 	h:SetWidth(LIST_W - 16);
 	h.text = Label(h, "", "GameFontNormalSmall");
+	h.text:SetTextColor(0.47, 0.48, 0.55);
 	h.text:SetPoint("BOTTOMLEFT", h, "BOTTOMLEFT", 4, 3);
 	return h;
+end
+
+-- A list row chosen or not: a soft violet band when chosen, nothing round it otherwise.
+local function ListActive(e, on)
+	e.active = on;
+	if on then
+		e:SetBackdropColor(0.75, 0.55, 1, 0.2);
+		e:SetBackdropBorderColor(0.75, 0.55, 1, 0.55);
+	else
+		e:SetBackdropColor(0, 0, 0, 0);
+		e:SetBackdropBorderColor(0, 0, 0, 0);
+	end
 end
 
 -- A telegraph in the list: its colour, its name, and a dot to turn it on or off (red off; green
@@ -1254,11 +1594,16 @@ local function Entry()
 	e.chip:SetPoint("LEFT", e, "LEFT", 5, 0);
 	e.text = Label(e, "");
 	e.text:SetPoint("LEFT", e, "LEFT", 14, 0);
-	e.text:SetWidth(LIST_W - 56);
+	e.text:SetWidth(LIST_W - 46);
+	e.text:SetHeight(12);
 	e.text:SetJustifyH("LEFT");
 	e:SetScript("OnClick", function() if e.def then Select(e.def); end end);
-	e:SetScript("OnEnter", function() e:SetBackdropBorderColor(1, 0.82, 0, 1); end);
-	e:SetScript("OnLeave", function() SetActive(e, e.def == selected); end);
+	e:SetScript("OnEnter", function()
+		if e.def ~= selected then
+			e:SetBackdropColor(1, 1, 1, 0.05);
+		end
+	end);
+	e:SetScript("OnLeave", function() ListActive(e, e.def == selected); end);
 	e.dot = CreateFrame("Button", nil, e);
 	e.dot:SetWidth(16);
 	e.dot:SetHeight(16);
@@ -1390,7 +1735,7 @@ local function BuildList()
 			local e = ui.entries[i];
 			if e.def then
 				local s = TL().Settings(e.def);
-				SetActive(e, e.def == selected);
+				ListActive(e, e.def == selected);
 				e.chip:SetVertexColor(s.line[1], s.line[2], s.line[3], 1);
 				if s.enabled then
 					e.text:SetTextColor(1, 1, 1);
@@ -1623,6 +1968,7 @@ local function BuildPanel()
 	-- its name, on/off, what it is and how it stands
 	ui.name = Label(panel, "", "GameFontNormalLarge");
 	ui.name:SetPoint("TOPLEFT", panel, "TOPLEFT", 14, -12);
+	ui.name:SetTextColor(1, 1, 1);
 	ui.onoff = Button(panel, "", 64, 20, function()
 		local s = TL().Settings(selected);
 		s.enabled = not s.enabled;
@@ -1847,7 +2193,7 @@ local function CursorPicker()
 			b.icon:Show();
 			b.cursor = name;
 			b:SetScript("OnEnter", function()
-				b:SetBackdropBorderColor(1, 0.82, 0, 1);
+				b:SetBackdropBorderColor(0.88, 0.76, 1, 1);
 				c.name:SetText(name);
 			end);
 			b:SetScript("OnLeave", function()
@@ -2873,6 +3219,7 @@ local function BuildArena()
 	local function OR() return Cfg().orbRing; end
 	CStep(g, "Ring size", "orbRingYd", 0.5, 0.5, 6, Yd, OR);
 	CColor(g, "Ring colour", "orb");
+	Text(g, "", nil, function() return "The sound as you pick orbs up is on the Sounds page."; end, nil, true);
 
 	-- the chests (Chests.lua)
 	Section(g, "Chests");
@@ -2963,7 +3310,11 @@ local function BuildMeter()
 	local function MW() return Cfg().dpsCollect and Cfg().meterShow; end
 	CCheck(g, "Lock it", "meterLocked", "Can't be dragged (/lairs meter lock, /lairs meter unlock)", MW);
 	CCheck(g, "Border", "meterBorder", "The border round the window", MW);
-	CChoice(g, "Opens on", "meterTab", { { "damage", "Damage", 60 }, { "bosses", "Bosses", 55 }, { "healing", "Healing", 55 }, { "taken", "Taken", 50 } }, MW);
+	CChoice(g, "Opens on", "meterTab", { { "damage", "Damage", 60 }, { "bosses", "Bosses", 55 }, { "healing", "Healing", 55 }, { "taken", "Taken", 50 }, { "overkill", "Overkill", 60 } }, MW);
+	CChoice(g, "Pets, items", "meterPets", { { "pet", "By name", 70 }, { "spell", "By spell", 70 } }, MW);
+	Text(g, "", MW, function()
+		return "A pet's, summon's or item's damage is one line: named as the game's meter names it (Treant), or as the spell its hits come as (Force of Nature).";
+	end, 30, true);
 	CStep(g, "Lines", "meterRows", 1, 3, 20, function(v) return string.format("%d", v); end, MW);
 	CStep(g, "Width", "meterWidth", 10, 220, 600, function(v) return string.format("%d", v); end, MW);
 	CStep(g, "Size", "meterScale", 0.05, 0.5, 2, function(v) return string.format("%d%%", floor(v * 100 + 0.5)); end, MW);
@@ -2984,19 +3335,245 @@ end
 
 -- ─── the window ──────────────────────────────────────────────────────────────────────────────
 
+-- ─── search: any setting by its name, its section, its page or what its tip says ─────────────
+
+-- Every setting a page shows now, and every telegraph: what to look in and where it goes.
+local function SearchIndex()
+	local out = {};
+	for _, p in ipairs(O.panels) do
+		if p.name and HEADINGS_REF[p.name] then
+			local section, pageTitle = nil, HEADINGS_REF[p.name][2];
+			for _, row in ipairs(p.rows) do
+				if row.section then
+					section = row.tipTitle;
+				elseif not row.noteOnly and row.label and (not row.when or row.when(nil)) then
+					local label = row.label:GetText();
+					if label and label ~= "" then
+						local tip = row.tip;
+						if type(tip) == "function" then
+							tip = tip();
+						end
+						table.insert(out, { text = label, where = pageTitle .. (section and (" > " .. section) or ""), page = p.name,
+							row = row, hay = string.lower(label .. " " .. (section or "") .. " " .. pageTitle), tip = string.lower(tip or "") });
+					end
+				end
+			end
+		end
+	end
+	for _, class in ipairs(CLASSES) do
+		for _, def in ipairs(PageDefs(class)) do
+			table.insert(out, { text = def.name, where = "Telegraphs > " .. CLASS_NAMES[class], page = class, def = def,
+				hay = string.lower(def.name .. " " .. CLASS_NAMES[class] .. " telegraph"), tip = string.lower(def.text or "") });
+		end
+	end
+	return out;
+end
+
+-- The matches for `text`, best first: a name that starts with it, then one that has it, then its
+-- section or page, then its tip. Each word typed must match.
+function O.Search(text)
+	text = string.lower(string.gsub(text or "", "^%s+", ""));
+	if string.len(text) < 2 then
+		return {};
+	end
+	local words = {};
+	for w in string.gmatch(text, "%S+") do
+		table.insert(words, w);
+	end
+	local found = {};
+	for _, e in ipairs(SearchIndex()) do
+		local score = 0;
+		local name = string.lower(e.text);
+		for _, w in ipairs(words) do
+			local plain = string.gsub(w, "%p", "%%%0");
+			if string.find(name, "^" .. plain) then
+				score = score + 30;
+			elseif string.find(name, plain, 1, true) then
+				score = score + 20;
+			elseif string.find(e.hay, plain, 1, true) then
+				score = score + 8;
+			elseif string.find(e.tip, plain, 1, true) then
+				score = score + 3;
+			else
+				score = -1;
+				break;
+			end
+		end
+		if score > 0 then
+			e.score = score;
+			table.insert(found, e);
+		end
+	end
+	table.sort(found, function(a, b)
+		if a.score ~= b.score then
+			return a.score > b.score;
+		end
+		return a.text < b.text;
+	end);
+	return found;
+end
+
+-- Goes to a match: its page, scrolled to its row (lit up for a moment), or its telegraph.
+function O.Go(e)
+	if not e then
+		return;
+	end
+	ShowPage(e.page);
+	if e.def then
+		Select(e.def);
+		return;
+	end
+	local panel = ui[e.page];
+	if not (panel and e.row) then
+		return;
+	end
+	panel.offset = 0;
+	Layout(panel);
+	local y = panel.top - (e.row.ly or panel.top);
+	local most = max(0, (panel.total or 0) - (panel.top - (panel.floor or -100000)));
+	panel.offset = max(0, min(most, y - 40));
+	Layout(panel);
+	O.flash = { row = e.row, untilT = GetTime() + 1.6 };
+	if e.row.hl then
+		e.row.hl:SetVertexColor(0.75, 0.55, 1, 0.22);
+		e.row.hl:Show();
+	end
+end
+
+local RESULTS = 9;
+local function BuildSearch()
+	local box = CreateFrame("EditBox", "LairWatchSearch", win);
+	ui.search = box;
+	if box.SetAutoFocus then
+		box:SetAutoFocus(false);
+	end
+	if box.SetFontObject and GameFontHighlightSmall then
+		box:SetFontObject(GameFontHighlightSmall);
+	end
+	box:SetWidth(200);
+	box:SetHeight(22);
+	box:SetBackdrop(FLAT);
+	box:SetBackdropColor(0.03, 0.032, 0.045, 1);
+	box:SetBackdropBorderColor(0.23, 0.24, 0.3, 1);
+	if box.SetTextInsets then
+		box:SetTextInsets(24, 8, 0, 0);
+	end
+	box.glass = box:CreateTexture(nil, "OVERLAY");
+	box.glass:SetTexture("Interface\\Icons\\INV_Misc_Spyglass_02");
+	box.glass:SetTexCoord(0.1, 0.9, 0.1, 0.9);
+	box.glass:SetWidth(14);
+	box.glass:SetHeight(14);
+	box.glass:SetPoint("LEFT", box, "LEFT", 6, -1);
+	box.glass:SetVertexColor(0.7, 0.7, 0.76, 1);
+	box.hint = Label(box, "Search settings");
+	box.hint:SetTextColor(0.45, 0.46, 0.53);
+	box.hint:SetPoint("LEFT", box, "LEFT", 24, 0);
+	local list = CreateFrame("Frame", nil, box);
+	ui.results = list;
+	list:SetBackdrop(FLAT);
+	list:SetBackdropColor(0.06, 0.062, 0.08, 0.99);
+	list:SetBackdropBorderColor(0.75, 0.55, 1, 1);
+	list:SetFrameStrata("FULLSCREEN_DIALOG");
+	list:SetWidth(320);
+	list:SetPoint("TOPRIGHT", box, "BOTTOMRIGHT", 0, -2);
+	list:Hide();
+	list.items = {};
+	for i = 1, RESULTS do
+		local b = Button(list, "", 314, 32, function(self)
+			box:SetText("");
+			if box.ClearFocus then
+				box:ClearFocus();
+			end
+			list:Hide();
+			O.Go(self.entry);
+		end);
+		b:SetBackdropColor(0, 0, 0, 0);
+		b:SetBackdropBorderColor(0, 0, 0, 0);
+		b:SetPoint("TOPLEFT", list, "TOPLEFT", 3, -3 - (i - 1) * 32);
+		b.text:ClearAllPoints();
+		b.text:SetPoint("TOPLEFT", b, "TOPLEFT", 8, -4);
+		b.where = Label(b, "");
+		b.where:SetTextColor(0.5, 0.51, 0.58);
+		b.where:SetPoint("BOTTOMLEFT", b, "BOTTOMLEFT", 8, 4);
+		b:SetScript("OnEnter", function() b:SetBackdropColor(0.75, 0.55, 1, 0.16); end);
+		b:SetScript("OnLeave", function() b:SetBackdropColor(0, 0, 0, 0); end);
+		b:Hide();
+		list.items[i] = b;
+	end
+	list.none = Label(list, "Nothing matches.");
+	list.none:SetTextColor(0.5, 0.51, 0.58);
+	list.none:SetPoint("TOPLEFT", list, "TOPLEFT", 11, -10);
+	local function Fill()
+		local text = box:GetText() or "";
+		if text == "" then
+			box.hint:Show();
+		else
+			box.hint:Hide();
+		end
+		local found = O.Search(text);
+		ui.found = found;
+		if string.len(string.gsub(text, "%s", "")) < 2 then
+			list:Hide();
+			return;
+		end
+		local n = min(RESULTS, getn(found));
+		for i = 1, RESULTS do
+			local b, e = list.items[i], found[i];
+			if e then
+				b.entry = e;
+				b.text:SetText(e.text);
+				b.where:SetText(e.where);
+				b:Show();
+			else
+				b:Hide();
+			end
+		end
+		if n == 0 then
+			list.none:Show();
+			list:SetHeight(32);
+		else
+			list.none:Hide();
+			list:SetHeight(n * 32 + 6);
+		end
+		list:Show();
+	end
+	box:SetScript("OnTextChanged", Fill);
+	box:SetScript("OnEnterPressed", function()
+		local e = ui.found and ui.found[1];
+		box:SetText("");
+		if box.ClearFocus then
+			box:ClearFocus();
+		end
+		list:Hide();
+		O.Go(e);
+	end);
+	box:SetScript("OnEscapePressed", function()
+		box:SetText("");
+		if box.ClearFocus then
+			box:ClearFocus();
+		end
+		list:Hide();
+	end);
+	box:SetScript("OnEditFocusGained", function() box:SetBackdropBorderColor(0.75, 0.55, 1, 1); end);
+	box:SetScript("OnEditFocusLost", function() box:SetBackdropBorderColor(0.23, 0.24, 0.3, 1); end);
+	return box;
+end
+
 local function BuildHeader()
 	local icon = win:CreateTexture(nil, "ARTWORK");
 	icon:SetTexture(ICONS.addon);
-	icon:SetWidth(28);
-	icon:SetHeight(28);
-	icon:SetPoint("TOPLEFT", win, "TOPLEFT", 14, -12);
+	icon:SetWidth(26);
+	icon:SetHeight(26);
+	icon:SetPoint("TOPLEFT", win, "TOPLEFT", 16, -13);
+	icon:SetTexCoord(0.08, 0.92, 0.08, 0.92);
 	local title = Label(win, "Lair Watch", "GameFontNormalLarge");
+	title:SetTextColor(1, 1, 1);
 	title:SetPoint("TOPLEFT", win, "TOPLEFT", 50, -13);
 	local sub = Label(win, "");
 	sub:SetTextColor(0.6, 0.6, 0.65);
 	sub:SetPoint("TOPLEFT", win, "TOPLEFT", 50, -31);
 	ui.close = Button(win, "x", 22, 22, function() win:Hide(); end);
-	ui.close:SetPoint("TOPRIGHT", win, "TOPRIGHT", -10, -12);
+	ui.close:SetPoint("TOPRIGHT", win, "TOPRIGHT", -12, -14);
 	-- every telegraph off and on again
 	ui.hideAll = Button(win, "", 96, 22, function()
 		local sv = TeleSaved();
@@ -3014,9 +3591,17 @@ local function BuildHeader()
 		Refresh();
 	end);
 	ui.preview:SetPoint("RIGHT", ui.hideAll, "LEFT", -6, 0);
-	local rule = Rule(win, 0.15);
-	rule:SetPoint("TOPLEFT", win, "TOPLEFT", 10, -46);
-	rule:SetPoint("TOPRIGHT", win, "TOPRIGHT", -10, -46);
+	BuildSearch();
+	ui.search:SetPoint("RIGHT", ui.preview, "LEFT", -12, 0);
+	local rule = Rule(win, 0.1);
+	rule:SetPoint("TOPLEFT", win, "TOPLEFT", 0, -48);
+	rule:SetPoint("TOPRIGHT", win, "TOPRIGHT", 0, -48);
+	-- the tabs' side apart from the page
+	local side = Piece(win:CreateTexture(nil, "BACKGROUND"));
+	side:SetVertexColor(1, 1, 1, 0.025);
+	side:SetPoint("TOPLEFT", win, "TOPLEFT", 1, -49);
+	side:SetPoint("BOTTOMLEFT", win, "BOTTOMLEFT", 1, 1);
+	side:SetWidth(NAV_W + 12);
 
 	-- the page's own heading, above its list
 	ui.pageIcon = win:CreateTexture(nil, "ARTWORK");
@@ -3089,6 +3674,74 @@ local function BuildSounds()
 			Done();
 		end);
 	end } });
+
+	-- the purple rift orbs: a sound as you pick them up (Orbs.lua)
+	Section(g, "Rift orbs");
+	CCheck(g, "Sound on pickup", "orbSound", "A sound as you pick up the purple rift orbs");
+	local function OS() return Cfg().orbSound; end
+	CChoice(g, "Play it", "orbSoundEach", { { false, "Once per handful", 120 }, { true, "For every orb", 110 } }, OS);
+	local OSOUNDS = {};
+	for _, s in ipairs(LW.orbs and LW.orbs.SOUNDS or {}) do
+		table.insert(OSOUNDS, { s[1], s[2], s[1] == "ready" and 96 or (s[1] == "warning" and 100 or 70) });
+	end
+	CChoice(g, "Which sound", "orbSoundWhich", OSOUNDS, OS);
+	local function Own() return Cfg().orbSound and Cfg().orbSoundWhich == "own"; end
+	local orow = Row(g, "Your file", Own, 22);
+	local obox = CreateFrame("EditBox", nil, orow);
+	if obox.SetAutoFocus then
+		obox:SetAutoFocus(false);
+	end
+	if obox.SetMaxLetters then
+		obox:SetMaxLetters(255);
+	end
+	if obox.SetFontObject and GameFontHighlightSmall then
+		obox:SetFontObject(GameFontHighlightSmall);
+	end
+	obox:SetWidth(230);
+	obox:SetHeight(18);
+	obox:SetPoint("LEFT", orow, "LEFT", CX, 0);
+	obox:SetBackdrop(FLAT);
+	obox:SetBackdropColor(0.05, 0.05, 0.08, 0.95);
+	obox:SetBackdropBorderColor(0.23, 0.24, 0.3, 1);
+	if obox.SetTextInsets then
+		obox:SetTextInsets(5, 5, 0, 0);
+	end
+	local function OSave()
+		if obox.dirty then
+			obox.dirty = false;
+			Cfg().orbSoundFile = obox:GetText() or "";
+			Done();
+		end
+	end
+	obox:SetScript("OnTextChanged", function() if obox.typing then obox.dirty = true; end end);
+	obox:SetScript("OnEditFocusGained", function() obox.typing = true; obox:SetBackdropBorderColor(0.75, 0.55, 1, 1); end);
+	obox:SetScript("OnEditFocusLost", function() obox.typing = false; obox:SetBackdropBorderColor(0.23, 0.24, 0.3, 1); OSave(); end);
+	obox:SetScript("OnEnterPressed", function()
+		if obox.ClearFocus then
+			obox:ClearFocus();
+		end
+		obox.typing = false;
+		OSave();
+	end);
+	obox:SetScript("OnEscapePressed", function()
+		obox.dirty, obox.typing = false, false;
+		obox:SetText(Cfg().orbSoundFile or "");
+		if obox.ClearFocus then
+			obox:ClearFocus();
+		end
+	end);
+	orow.box, orow.key = obox, "orbSoundFile";
+	ui.orbSoundBox = obox;
+	table.insert(g.refreshers, function()
+		if not obox.typing then
+			obox:SetText(Cfg().orbSoundFile or "");
+			obox.dirty = false;
+		end
+	end);
+	local tryRow = Row(g, "Hear it", OS);
+	local tryB = Button(tryRow, "Play", 60, 18, function() OSave(); if LW.orbs then LW.orbs.PlayPickup(); end end);
+	tryB:SetPoint("LEFT", tryRow, "LEFT", CX, 0);
+	ui.orbSoundPlay = tryB;
 
 	-- one class at a time (yours first), its skills in the game's order
 	Section(g, "Skills");
@@ -3167,7 +3820,7 @@ local function BuildSounds()
 		box:SetPoint("LEFT", row, "LEFT", 178, 0);
 		box:SetBackdrop(FLAT);
 		box:SetBackdropColor(0.05, 0.05, 0.08, 0.95);
-		box:SetBackdropBorderColor(0.35, 0.35, 0.45, 1);
+		box:SetBackdropBorderColor(0.23, 0.24, 0.3, 1);
 		if box.SetTextInsets then
 			box:SetTextInsets(5, 5, 0, 0);
 		end
@@ -3181,7 +3834,7 @@ local function BuildSounds()
 		end
 		box:SetScript("OnTextChanged", function() if box.typing then box.dirty = true; end end);
 		box:SetScript("OnEditFocusGained", function() box.typing = true; box:SetBackdropBorderColor(0.75, 0.55, 1, 1); end);
-		box:SetScript("OnEditFocusLost", function() box.typing = false; box:SetBackdropBorderColor(0.35, 0.35, 0.45, 1); Save(); end);
+		box:SetScript("OnEditFocusLost", function() box.typing = false; box:SetBackdropBorderColor(0.23, 0.24, 0.3, 1); Save(); end);
 		box:SetScript("OnEnterPressed", function()
 			if box.ClearFocus then
 				box:ClearFocus();
@@ -3244,6 +3897,122 @@ local function BuildSounds()
 	end
 	Scrolls(g, -(H - TOP - 10 - 10), 6);
 	table.insert(g.refreshers, function() Layout(g); end);
+end
+
+-- ─── the Video per map page: the game's live video settings, set for one map (Video.lua) ───────
+
+local function BuildVideo()
+	local g = Page("video");
+	ui.video = g;
+	local function VD() return LW.video; end
+	-- the map whose settings show: picked here, the map you're on until then
+	local function Pick()
+		local d = VD().DB();
+		local maps = VD().Maps();
+		local k = ui.videoMap or (d and d.pick) or VD().Here() or "hub";
+		for i = 1, getn(maps) do
+			if maps[i] == k then
+				return k, i, maps;
+			end
+		end
+		return maps[1], 1, maps;
+	end
+	local function SetPick(k)
+		ui.videoMap = k;
+		local d = VD().DB();
+		if d then
+			d.pick = k;
+		end
+	end
+
+	Section(g, "Per-map video");
+	Check(g, "Use them", nil, function() local d = VD().DB(); return d and d.on; end, function(v) VD().SetOn(v); end,
+		"Each map's own settings on that map; your own everywhere else", "videoOn");
+	local row = Row(g, "Map", nil, 22);
+	row.prev = Button(row, "<", 20, 18, function()
+		local _, i, maps = Pick();
+		SetPick(maps[(i - 2) % getn(maps) + 1]);
+		Done();
+	end);
+	row.prev:SetPoint("LEFT", row, "LEFT", CX, 0);
+	row.name = Label(row, "", "GameFontHighlight");
+	row.name:SetPoint("LEFT", row, "LEFT", CX + 26, 0);
+	row.name:SetWidth(190);
+	row.name:SetJustifyH("LEFT");
+	row.next = Button(row, ">", 20, 18, function()
+		local _, i, maps = Pick();
+		SetPick(maps[i % getn(maps) + 1]);
+		Done();
+	end);
+	row.next:SetPoint("LEFT", row, "LEFT", CX + 220, 0);
+	row.here = Button(row, "This map", 70, 18, function()
+		SetPick(VD().Here() or "hub");
+		Done();
+	end);
+	row.here:SetPoint("LEFT", row, "LEFT", CX + 246, 0);
+	g.mapRow = row;
+	table.insert(g.refreshers, function()
+		local k = Pick();
+		local n = VD().Count(k);
+		row.name:SetText(VD().Name(k) .. (n > 0 and string.format("  |cffbf8cff(%d)|r", n) or ""));
+	end);
+	Text(g, "Now", nil, function()
+		local here = VD().Here();
+		local d = VD().DB();
+		local said = here and ("On " .. VD().Name(here)) or "The game hasn't said which map you're on yet";
+		if d and not d.on then
+			return said .. "; per-map video is off.";
+		elseif here and VD().Count(here) > 0 then
+			return said .. string.format(", %d setting%s of its own.", VD().Count(here), VD().Count(here) == 1 and "" or "s");
+		end
+		return said .. ", with your own settings.";
+	end);
+	Text(g, "", nil, function()
+		return "White: set for the map picked above. Grey: your own setting, from the game's Video window."
+			.. " Step a setting back to yours and the map leaves it to you again."
+			.. " On that map Lair Watch writes them as the game's Video window does; anywhere else your own come back.";
+	end, 44, true);
+	Actions(g, "This map", nil, {
+		{ "Clear this map", function()
+			local k = Pick();
+			if VD().Count(k) == 0 then
+				return;
+			end
+			Confirm(VD().Name(k) .. "'s own video settings are cleared: your own show there again.", "Clear them", function()
+				VD().Clear(k);
+				Done();
+			end);
+		end },
+	});
+	local last;
+	for _, st in ipairs(VD().SETTINGS) do
+		local section, cvar, label, lo, hi, step, fmt = st[1], st[2], st[3], st[4], st[5], st[6], st[7];
+		if section ~= last then
+			Section(g, section);
+			last = section;
+		end
+		local function Show(v)
+			local k = Pick();
+			local text = fmt(v);
+			if VD().MapValue(k, cvar) == nil then
+				return "|cff8c8c99" .. text .. "|r";
+			end
+			return text;
+		end
+		local r;
+		local function Has() return VD().Has(cvar); end
+		if lo == 0 and hi == 1 and step == 1 then
+			-- an on/off setting: a switch
+			r = Check(g, label, Has, function() return (VD().Value(Pick(), cvar) or 0) >= 0.5; end,
+				function(v) VD().SetValue(Pick(), cvar, v and 1 or 0); end, nil, "video." .. cvar);
+		else
+			r = Stepper(g, label, Has, function() return VD().Value(Pick(), cvar) or lo; end,
+				function(v) VD().SetValue(Pick(), cvar, v); end, step, lo, hi, Show, "video." .. cvar);
+		end
+		r.cvar = cvar;
+		r.tip = st[9];
+	end
+	Scrolls(g, -(H - TOP - 10 - 10), 6);
 end
 
 local function BuildIcons()
@@ -3525,7 +4294,7 @@ local function BuildIcons()
 	box:SetPoint("LEFT", srow, "LEFT", CX, 0);
 	box:SetBackdrop(FLAT);
 	box:SetBackdropColor(0.05, 0.05, 0.08, 0.95);
-	box:SetBackdropBorderColor(0.35, 0.35, 0.45, 1);
+	box:SetBackdropBorderColor(0.23, 0.24, 0.3, 1);
 	if box.SetTextInsets then
 		box:SetTextInsets(5, 5, 0, 0);
 	end
@@ -3539,7 +4308,7 @@ local function BuildIcons()
 	end
 	box:SetScript("OnTextChanged", function() if box.typing then box.dirty = true; end end);
 	box:SetScript("OnEditFocusGained", function() box.typing = true; box:SetBackdropBorderColor(0.75, 0.55, 1, 1); end);
-	box:SetScript("OnEditFocusLost", function() box.typing = false; box:SetBackdropBorderColor(0.35, 0.35, 0.45, 1); SaveSound(); end);
+	box:SetScript("OnEditFocusLost", function() box.typing = false; box:SetBackdropBorderColor(0.23, 0.24, 0.3, 1); SaveSound(); end);
 	box:SetScript("OnEnterPressed", function()
 		if box.ClearFocus then
 			box:ClearFocus();
@@ -3616,9 +4385,9 @@ local function Build()
 	win:SetWidth(W);
 	win:SetHeight(H);
 	win:SetFrameStrata("DIALOG");
-	win:SetBackdrop(BACKDROP);
-	win:SetBackdropColor(0.05, 0.05, 0.07, 0.96);
-	win:SetBackdropBorderColor(0.5, 0.5, 0.6, 1);
+	win:SetBackdrop(FLAT);
+	win:SetBackdropColor(0.043, 0.045, 0.058, 0.97);
+	win:SetBackdropBorderColor(0.2, 0.21, 0.27, 1);
 	win:EnableMouse(true);
 	win:SetMovable(true);
 	win:SetClampedToScreen(true);
@@ -3661,6 +4430,9 @@ local function Build()
 	end
 	BuildSounds();
 	BuildIcons();
+	if LW.video then
+		BuildVideo();
+	end
 	-- the texts that change on their own, four times a second
 	local acc = 0;
 	win:SetScript("OnUpdate", function(_, elapsed)
@@ -3674,12 +4446,21 @@ local function Build()
 end
 
 function O.Live()
+	-- a setting the search went to: lit for a moment
+	if O.flash and GetTime() >= O.flash.untilT then
+		local row = O.flash.row;
+		O.flash = nil;
+		if row and row.hl then
+			row.hl:SetVertexColor(1, 1, 1, 0.035);
+			row.hl:Hide();
+		end
+	end
 	local live = (page == "general" and ui.general.live) or (page == "all" and ui.all.live)
 		or (page == "guardians" and ui.guardians.live) or (page == "arena" and ui.arena.live)
 		or (page == "bosses" and ui.bosses.live)
 		or (page == "herobar" and ui.herobar and ui.herobar.live)
 		or (page == "meter" and ui.meter.live) or (page == "sounds" and ui.sounds.live)
-		or (page == "icons" and ui.icons.live)
+		or (page == "icons" and ui.icons.live) or (page == "video" and ui.video and ui.video.live)
 		or (selected and ui.panel.live) or {};
 	for i = 1, getn(live) do
 		live[i]();
@@ -3699,7 +4480,10 @@ local HEADINGS = {
 	meter = { ICONS.meter, "Damage meter", "The damage log, the meter window and the splits window." },
 	sounds = { ICONS.sounds, "Sounds", "A sound of your own for any skill, every class's, played as it goes off." },
 	icons = { ICONS.icons, "GhettoAuras", "Icons on the screen for your skills' and racials' cooldowns and durations." },
+	video = { ICONS.video, "Video per map", "The game's video settings, such as time of day and brightness, set for one map." },
 };
+
+HEADINGS_REF = HEADINGS;
 
 -- Shows page `p`: General, All telegraphs, Guardians, or a class's telegraphs with the one chosen
 -- there last selected.
@@ -3723,7 +4507,7 @@ ShowPage = function(p)
 		local h = HEADINGS[p];
 		ui.pageIcon:SetTexture(h[1]);
 		ui.pageTitle:SetText(h[2]);
-		ui.pageTitle:SetTextColor(1, 0.82, 0);
+		ui.pageTitle:SetTextColor(1, 1, 1);
 		ui.pageSub:SetText(h[3]);
 		ui.pageNote:SetText("");
 		selected = nil;
