@@ -106,6 +106,25 @@ local DEF = {
 	hidePlayer = false, hideTarget = false, hideBuffs = false,
 	-- the game's skill and jewelry icons under your frame (its "build" part), hidden: nil or true
 	hideBuild = false,
+	-- the experience bar (1.35): your experience to the next level (AZS_RUN.xp of .xpn), a strip of the
+	-- bar's own: "below" the bar, "above" it or "inside" (along the health's lower edge)
+	xp = false, xpPos = "below", xpHeight = 5, xpGap = 1, xpWidth = 100, xpAlign = "center",
+	xpTexture = "shaded", xpRGB = { 0.45, 0.09, 0.9 }, xpRGB2 = { 0.82, 0.55, 1 }, xpGradient = true,
+	xpBgAlpha = 0.6, xpBgRGB = { 0.05, 0.02, 0.09 }, xpBorder = true,
+	-- its numbers: "none", "percent", "value" (xp / needed), "left" (still to go), "both" or "level"
+	-- (Lv 12 · 37%); where: "on" the bar, "left" or "right" in it, "outside" past its right end, "above"
+	xpText = "percent", xpTextSize = 9, xpTextPos = "outside", xpTextRGB = { 0.9, 0.82, 1 },
+	-- marks across it (0, or 4, 5, 10 or 20 parts), eased fill, a light running along it, a flash at a
+	-- level up, the level-ups waiting (stored, AZS_RUN.sl) beside it (it shows only in a run)
+	xpStyle = "game", xpTicks = 0, xpSmooth = true, xpSheen = true, xpFlash = true, xpPending = true,
+	-- (1.36) on its own: a frame of its own anywhere on the screen (shown even with the hero bar off),
+	-- its own width, scale and opacity, dragged while unlocked (or in edit mode); its place kept in the
+	-- screen's units, as the hero bar's
+	xpDetach = false, xpLocked = true, xpBarWidth = 300, xpScale = 1, xpAlpha = 1,
+	xpPoint = "BOTTOM", xpRel = "BOTTOM", xpX = 0, xpY = 160,
+	-- (1.36) experience a minute or a second: "none", "min", "sec" or "both"; over the whole run or the
+	-- last minute; with the numbers or at a place of its own
+	xpRate = "none", xpRateOver = "run", xpRatePos = "with",
 	v = 4,
 };
 
@@ -115,18 +134,33 @@ B.LOOKS = {
 		bgAlpha = 0.35, border = false, gloss = false, sheen = false, smooth = true, trail = false, lowAt = 0,
 		text = "none", powerHeight = 3, shieldLook = "flat", shieldAlpha = 0.5, shieldFx = false, shieldText = false,
 		shield1 = { 0.55, 0.72, 0.85 }, shield2 = { 0.85, 0.78, 0.55 }, shield3 = { 0.72, 0.6, 0.82 },
-		iconSize = 18, iconGap = 2 },
+		iconSize = 18, iconGap = 2, xpHeight = 3, xpTexture = "flat", xpGradient = false, xpSheen = false, xpBorder = false,
+		xpBgAlpha = 0.35, xpText = "none" },
 	sleek = { width = 230, height = 16, alpha = 1, texture = "shaded", healthColor = "health", bgAlpha = 0.55, border = true,
 		gloss = true, sheen = true, smooth = true, trail = true, lowAt = 30, text = "percent", textSize = 11, powerHeight = 4,
 		shieldLook = "energy", shieldAlpha = 0.7, shieldFx = true, shieldText = true,
 		shield1 = { 0.35, 0.75, 1 }, shield2 = { 1, 0.78, 0.25 }, shield3 = { 0.85, 0.45, 1 },
-		iconSize = 22, iconGap = 3 },
+		iconSize = 22, iconGap = 3, xpHeight = 5, xpTexture = "shaded", xpGradient = true, xpSheen = true, xpBorder = true,
+		xpBgAlpha = 0.6, xpText = "percent", xpTextSize = 9 },
 	bold = { width = 290, height = 22, alpha = 1, texture = "shaded", healthColor = "class", bgAlpha = 0.7, border = true,
 		gloss = true, sheen = true, smooth = true, trail = true, lowAt = 35, text = "full", textSize = 13, powerHeight = 6,
 		shieldLook = "energy", shieldAlpha = 0.85, shieldFx = true, shieldText = true,
 		shield1 = { 0.3, 0.8, 1 }, shield2 = { 1, 0.75, 0.15 }, shield3 = { 0.95, 0.35, 1 },
-		iconSize = 30, iconGap = 4 },
+		iconSize = 30, iconGap = 4, xpHeight = 7, xpTexture = "shaded", xpGradient = true, xpSheen = true, xpBorder = true,
+		xpBgAlpha = 0.7, xpText = "both", xpTextSize = 10 },
 };
+
+-- The experience bar's colours, ready made (its colours only; "custom" is your own).
+B.XP_STYLES = {
+	game = { xpRGB = { 0.45, 0.09, 0.9 }, xpRGB2 = { 0.82, 0.55, 1 }, xpBgRGB = { 0.05, 0.02, 0.09 }, xpTextRGB = { 0.9, 0.82, 1 } },
+	gold = { xpRGB = { 0.75, 0.45, 0.05 }, xpRGB2 = { 1, 0.86, 0.35 }, xpBgRGB = { 0.08, 0.05, 0.01 }, xpTextRGB = { 1, 0.9, 0.6 } },
+	frost = { xpRGB = { 0.1, 0.45, 0.85 }, xpRGB2 = { 0.6, 0.95, 1 }, xpBgRGB = { 0.01, 0.04, 0.08 }, xpTextRGB = { 0.8, 0.95, 1 } },
+	fel = { xpRGB = { 0.2, 0.6, 0.08 }, xpRGB2 = { 0.7, 1, 0.3 }, xpBgRGB = { 0.02, 0.06, 0.01 }, xpTextRGB = { 0.85, 1, 0.7 } },
+	ember = { xpRGB = { 0.7, 0.1, 0.05 }, xpRGB2 = { 1, 0.6, 0.2 }, xpBgRGB = { 0.08, 0.02, 0.01 }, xpTextRGB = { 1, 0.85, 0.7 } },
+	mono = { xpRGB = { 0.55, 0.55, 0.6 }, xpRGB2 = { 0.95, 0.95, 1 }, xpBgRGB = { 0.03, 0.03, 0.04 }, xpTextRGB = { 0.92, 0.92, 0.95 } },
+};
+
+
 
 local function Copy(v)
 	if type(v) == "table" then
@@ -180,6 +214,19 @@ function B.ApplyLook(name)
 		s[k] = Copy(v);
 	end
 	s.look = name;
+	B.dirty = true;
+end
+
+-- Put one of them on: its colours over yours.
+function B.ApplyXPStyle(name)
+	local s, st = B.S(), B.XP_STYLES[name];
+	if not (s and st) then
+		return;
+	end
+	for k, v in pairs(st) do
+		s[k] = Copy(v);
+	end
+	s.xpStyle = name;
 	B.dirty = true;
 end
 
@@ -362,8 +409,9 @@ local function Font(fs, size)
 	end
 end
 
-local function Tex(layer, path, blend)
-	local t = f:CreateTexture(nil, layer);
+local function Tex(layer, path, blend, owner)
+	local t = (owner or f):CreateTexture(nil, layer);
+	t.owner = owner;
 	t:SetTexture(path);
 	t.path = path;
 	if blend and t.SetBlendMode then
@@ -387,7 +435,7 @@ local function Put(t, x, y, w, h, r, g, b, a)
 	w, h = floor(w * 2 + 0.5) / 2, floor(h * 2 + 0.5) / 2;
 	if t.x ~= x or t.y ~= y then
 		t:ClearAllPoints();
-		t:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", x, y);
+		t:SetPoint("BOTTOMLEFT", t.owner or f, "BOTTOMLEFT", x, y);
 		t.x, t.y = x, y;
 	end
 	if t.w ~= w then
@@ -420,6 +468,40 @@ local function Off(t)
 		t:Hide();
 		t.on = false;
 	end
+end
+
+-- The experience bar's pieces on `owner` (the hero bar, or its own frame): over the bar's own parts, in
+-- order, as it can sit inside the health.
+function B.XPSet(owner)
+	local Q = { owner = owner };
+	Q.bg = Tex("OVERLAY", SOLID, nil, owner);
+	Q.fill = Tex("OVERLAY", SHADED, nil, owner);
+	Q.sheen = Tex("OVERLAY", GLOW, "ADD", owner);
+	Q.flash = Tex("OVERLAY", SOLID, "ADD", owner);
+	Q.ticks = {};
+	for i = 1, 19 do
+		Q.ticks[i] = Tex("OVERLAY", SOLID, nil, owner);
+	end
+	if Q.bg.SetDrawLayer then
+		Q.bg:SetDrawLayer("OVERLAY", 3);
+		Q.fill:SetDrawLayer("OVERLAY", 4);
+		Q.sheen:SetDrawLayer("OVERLAY", 5);
+		for i = 1, 19 do
+			Q.ticks[i]:SetDrawLayer("OVERLAY", 6);
+		end
+		Q.flash:SetDrawLayer("OVERLAY", 7);
+	end
+	Q.edges = {};
+	for k = 1, 4 do
+		Q.edges[k] = Tex("BORDER", SOLID, nil, owner);
+	end
+	Q.fs = owner:CreateFontString(nil, "OVERLAY");
+	Q.pend = owner:CreateFontString(nil, "OVERLAY");
+	Q.rate = owner:CreateFontString(nil, "OVERLAY");
+	Font(Q.fs, 9);
+	Font(Q.pend, 10);
+	Font(Q.rate, 9);
+	return Q;
 end
 
 local function Make()
@@ -500,6 +582,8 @@ local function Make()
 	P.handle = Tex("OVERLAY", SOLID);
 	P.levelBg = Tex("BORDER", SOLID);
 	P.levelLine = Tex("ARTWORK", SOLID);
+	-- the experience bar, on the bar (its own frame is made when first wanted: B.MakeXP)
+	P.xpA = B.XPSet(f);
 	P.text = f:CreateFontString(nil, "OVERLAY");
 	P.shieldTextFs = f:CreateFontString(nil, "OVERLAY");
 	P.bellTextFs = f:CreateFontString(nil, "OVERLAY");
@@ -994,6 +1078,391 @@ function B.Bell(s, W, y, H, now, a, smx)
 	Off(P.bellFlash);
 end
 
+-- Your experience: how far to the next level (0 to 1), the numbers, your level and the level-ups
+-- waiting; nil outside a run (or the Test demo's).
+function B.XP(now)
+	if B.test and GetTime() < B.test then
+		local t = 8 - (B.test - GetTime());
+		local fr = (0.35 + t * 0.16) % 1;
+		local need = 120;
+		return fr, floor(fr * need), need, 12 + floor((0.35 + t * 0.16)), t > 4 and 1 or 0;
+	end
+	local r = AZS_RUN;
+	local need = r and r.ph and tonumber(r.xpn);
+	if not need or need <= 0 then
+		return nil;
+	end
+	local xp = max(0, tonumber(r.xp) or 0);
+	return max(0, min(1, xp / need)), xp, need, tonumber(r.lvl), tonumber(r.sl) or 0;
+end
+
+-- Experience gained this run, for the rates (LW.XPTracker on the run clock, fed each frame).
+B.xpTrack = LW.XPTracker and LW.XPTracker();
+function B.XPRate(now, over)
+	if B.test and GetTime() < B.test then
+		return 840;
+	end
+	local T = B.xpTrack;
+	return T and T:Rate(RunNow(), over == "recent" and 60 or "run");
+end
+
+-- A number short: 1234 as 1,234; 12345 as 12.3k; a million as 1.2m.
+local function Short(v)
+	v = floor(v + 0.5);
+	if v >= 1000000 then
+		return string.format("%.1fm", v / 1000000);
+	elseif v >= 10000 then
+		return string.format("%.1fk", v / 1000);
+	elseif v >= 1000 then
+		return string.format("%d,%03d", floor(v / 1000), v % 1000);
+	end
+	return tostring(v);
+end
+B.Short = Short;
+
+-- The rate's words: "840/min", "14.0/s" or both; "" with none (or nothing to tell yet: "-/min").
+function B.XPRateText(s, rate)
+	local m = s.xpRate;
+	if m ~= "min" and m ~= "sec" and m ~= "both" then
+		return "";
+	end
+	local pm = rate and (Short(rate) .. "/min") or "-/min";
+	local ps = rate and (string.format(rate / 60 >= 100 and "%d/s" or "%.1f/s", rate / 60)) or "-/s";
+	if m == "min" then
+		return pm;
+	elseif m == "sec" then
+		return ps;
+	end
+	return pm .. "  " .. ps;
+end
+
+-- The numbers on the experience bar.
+local function XPText(s, fr, xp, need, lvl)
+	local m = s.xpText;
+	local pct = string.format("%d%%", floor(fr * 100));
+	if m == "percent" then
+		return pct;
+	elseif m == "value" then
+		return string.format("%d / %d", xp, need);
+	elseif m == "left" then
+		return string.format("%d to go", max(0, need - xp));
+	elseif m == "both" then
+		return string.format("%d / %d  (%s)", xp, need, pct);
+	elseif m == "level" then
+		return lvl and string.format("Lv %d  %s", lvl, pct) or pct;
+	end
+	return "";
+end
+B.XPText = XPText;
+
+local function XPOff(Q)
+	if not Q then
+		return;
+	end
+	Off(Q.bg); Off(Q.fill); Off(Q.sheen); Off(Q.flash);
+	for i = 1, 19 do Off(Q.ticks[i]); end
+	for k = 1, 4 do Off(Q.edges[k]); end
+	Q.fs:Hide();
+	Q.pend:Hide();
+	Q.rate:Hide();
+end
+B.XPOff = XPOff;
+
+-- A text on the strip at `pos` ("on", "left", "right", "outside", "above", "below").
+local function XPPlace(fs, owner, pos, x, y, xw, xh)
+	fs:ClearAllPoints();
+	if pos == "left" then
+		fs:SetPoint("LEFT", owner, "BOTTOMLEFT", x + 3, y + xh / 2);
+	elseif pos == "right" then
+		fs:SetPoint("RIGHT", owner, "BOTTOMLEFT", x + xw - 3, y + xh / 2);
+	elseif pos == "outside" then
+		fs:SetPoint("LEFT", owner, "BOTTOMLEFT", x + xw + 4, y + xh / 2);
+	elseif pos == "above" then
+		fs:SetPoint("BOTTOM", owner, "BOTTOMLEFT", x + xw / 2, y + xh + 1);
+	elseif pos == "below" then
+		fs:SetPoint("TOP", owner, "BOTTOMLEFT", x + xw / 2, y - 2);
+	else
+		fs:SetPoint("CENTER", owner, "BOTTOMLEFT", x + xw / 2, y + xh / 2);
+	end
+end
+
+-- The experience bar in the pieces Q: a strip `xh` px high at y (from its owner's bottom left), `xw`
+-- px wide from x. `lw`: the level part's width at the hero bar's left end (the waiting level-ups go
+-- past it). With no `fr`, it's put away.
+function B.PaintXP(Q, s, now, dt, x, y, xw, xh, a, fr, xp, need, lvl, pending, lw)
+	if not fr then
+		XPOff(Q);
+		B.xpShown, B.xpLvl = nil, nil;
+		return;
+	end
+	local owner = Q.owner;
+	-- a level up: the fill starts again from empty, with a flash
+	if (B.xpLvl and lvl and lvl > B.xpLvl) or (B.xpRaw and fr < B.xpRaw - 0.25) then
+		B.xpShown, B.xpUpAt = 0, now;
+	end
+	B.xpLvl, B.xpRaw = lvl, fr;
+	B.xpShown = B.xpShown or fr;
+	if s.xpSmooth then
+		B.xpShown = B.xpShown + (fr - B.xpShown) * min(1, dt * 8);
+	else
+		B.xpShown = fr;
+	end
+	local shown = B.xpShown;
+	local c, bg = s.xpRGB, s.xpBgRGB;
+	Put(Q.bg, x, y, xw, xh, bg[1], bg[2], bg[3], a * s.xpBgAlpha);
+	local tex = s.xpTexture == "flat" and SOLID or SHADED;
+	if Q.fill.path ~= tex then
+		Q.fill:SetTexture(tex);
+		Q.fill.path, Q.fill.l, Q.fill.ga = tex, nil, nil;
+	end
+	local fw = xw * shown;
+	Coords(Q.fill, 0, max(0.01, shown), 0, 1);
+	if s.xpGradient and Q.fill.SetGradientAlpha and fw >= 1 then
+		-- from its first colour at the left to the second at the fill's end
+		Put(Q.fill, x, y, fw, xh, 1, 1, 1, 1);
+		local c2 = s.xpRGB2;
+		local e = { c[1] + (c2[1] - c[1]) * shown, c[2] + (c2[2] - c[2]) * shown, c[3] + (c2[3] - c[3]) * shown };
+		local key = string.format("%.3f%.3f%.3f%.3f%.3f%.3f%.2f", c[1], c[2], c[3], e[1], e[2], e[3], a);
+		if Q.fill.ga ~= key then
+			Q.fill:SetGradientAlpha("HORIZONTAL", c[1], c[2], c[3], a, e[1], e[2], e[3], a);
+			Q.fill.ga = key;
+		end
+	else
+		Q.fill.ga = nil;
+		Put(Q.fill, x, y, fw, xh, c[1], c[2], c[3], a);
+	end
+	-- marks across it
+	local n = tonumber(s.xpTicks) or 0;
+	for i = 1, 19 do
+		if n > 1 and i < n then
+			Put(Q.ticks[i], x + xw * i / n - 0.5, y, 1, xh, 0, 0, 0, a * 0.55);
+		else
+			Off(Q.ticks[i]);
+		end
+	end
+	local E = Q.edges;
+	if s.xpBorder then
+		Put(E[1], x - 1, y - 1, xw + 2, 1, 0.02, 0.02, 0.03, a * 0.9);
+		Put(E[2], x - 1, y + xh, xw + 2, 1, 0.02, 0.02, 0.03, a * 0.9);
+		Put(E[3], x - 1, y, 1, xh, 0.02, 0.02, 0.03, a * 0.9);
+		Put(E[4], x + xw, y, 1, xh, 0.02, 0.02, 0.03, a * 0.9);
+	else
+		for k = 1, 4 do Off(E[k]); end
+	end
+	if s.xpSheen and fw > 4 then
+		Sweep(Q.sheen, x, x + fw, y, xh, WHITE, a * 0.35, now, 4.2, (xw + 60) / 1.4);
+	else
+		Off(Q.sheen);
+	end
+	-- a level up: a flash along it
+	if s.xpFlash and B.xpUpAt and now - B.xpUpAt < 0.7 then
+		local k = (now - B.xpUpAt) / 0.7;
+		local c2 = s.xpRGB2;
+		Put(Q.flash, x, y - 1, xw, xh + 2, c2[1], c2[2], c2[3], a * 0.8 * (1 - k));
+	else
+		Off(Q.flash);
+	end
+	-- its numbers, and the rate with them or at a place of its own
+	local text = XPText(s, fr, xp, need, lvl);
+	local rate = B.XPRateText(s, (s.xpRate ~= "none") and B.XPRate(now, s.xpRateOver) or nil);
+	local apart = rate ~= "" and s.xpRatePos ~= "with";
+	if rate ~= "" and not apart then
+		text = text ~= "" and (text .. "  ·  " .. rate) or rate;
+	end
+	local tc = s.xpTextRGB;
+	if text ~= "" then
+		Font(Q.fs, s.xpTextSize);
+		XPPlace(Q.fs, owner, s.xpTextPos, x, y, xw, xh);
+		Q.fs:SetText(text);
+		Q.fs:SetTextColor(tc[1], tc[2], tc[3], a);
+		Q.fs:Show();
+	else
+		Q.fs:Hide();
+	end
+	if apart then
+		Font(Q.rate, s.xpTextSize);
+		XPPlace(Q.rate, owner, s.xpRatePos, x, y, xw, xh);
+		Q.rate:SetText(rate);
+		Q.rate:SetTextColor(tc[1], tc[2], tc[3], a);
+		Q.rate:Show();
+	else
+		Q.rate:Hide();
+	end
+	-- the level-ups waiting, gold, beside it (on the left past the bar's end), beating gently
+	if s.xpPending and (pending or 0) > 0 then
+		local fs = Q.pend;
+		Font(fs, max(8, s.xpTextSize + 1));
+		fs:ClearAllPoints();
+		-- (past the level part, where that sits at the bar's left end)
+		fs:SetPoint("RIGHT", owner, "BOTTOMLEFT", x - 4 - (x < 1 and (lw or 0) or 0), y + xh / 2);
+		fs:SetText("+" .. pending);
+		fs:SetTextColor(1, 0.82, 0.2, a * (0.75 + 0.25 * math.sin(now * 5)));
+		fs:Show();
+	else
+		Q.pend:Hide();
+	end
+end
+
+---------------------------------------------------------------------------------------------
+-- The experience bar on its own (1.36): a frame of its own, dragged while unlocked
+
+local X;
+function B.MakeXP()
+	if X then
+		return X;
+	end
+	X = CreateFrame("Frame", "LairWatchXPBar", UIParent);
+	X:SetFrameStrata("MEDIUM");
+	X:SetWidth(300);
+	X:SetHeight(8);
+	X:SetMovable(true);
+	if X.SetClampedToScreen then
+		X:SetClampedToScreen(true);
+	end
+	X:RegisterForDrag("LeftButton");
+	X:SetScript("OnDragStart", function()
+		local s = B.S();
+		if s and not s.xpLocked then
+			X.dragging = true;
+			X:StartMoving();
+		end
+	end);
+	X:SetScript("OnDragStop", function()
+		X:StopMovingOrSizing();
+		X.dragging = nil;
+		if X.SetUserPlaced then
+			X:SetUserPlaced(false);
+		end
+		local s = B.S();
+		if s then
+			local sc = (X.GetScale and X:GetScale()) or 1;
+			local cx, cy = X:GetCenter();
+			if cx and cy then
+				s.xpPoint, s.xpRel, s.xpX, s.xpY = "CENTER", "BOTTOMLEFT", cx * sc, cy * sc;
+			end
+			X.where = nil;
+		end
+	end);
+	X:SetScript("OnMouseUp", function(_, button)
+		local s = B.S();
+		if s and button == "RightButton" then
+			s.xpLocked = true;
+			if LW.options and LW.options.Refresh then
+				LW.options.Refresh();
+			end
+		end
+	end);
+	X.Q = B.XPSet(X);
+	X.handle = Tex("BACKGROUND", SOLID, nil, X);
+	X.hint = X:CreateFontString(nil, "OVERLAY");
+	Font(X.hint, 10);
+	X:Hide();
+	B.xframe = X;
+	return X;
+end
+
+-- Where it stands: its place, in the screen's units over its scale (as the hero bar's).
+function B.PlaceXP()
+	local s = B.S();
+	if not (s and X) or X.dragging then
+		return;
+	end
+	local sc = tonumber(s.xpScale) or 1;
+	if X.scaleSet ~= sc then
+		X:SetScale(sc);
+		X.scaleSet = sc;
+	end
+	if X.where ~= "screen" or X.px ~= s.xpX or X.py ~= s.xpY or X.pp ~= s.xpPoint or X.ps ~= sc then
+		X:ClearAllPoints();
+		X:SetPoint(s.xpPoint or "BOTTOM", UIParent, s.xpRel or s.xpPoint or "BOTTOM", (s.xpX or 0) / sc, (s.xpY or 0) / sc);
+		X.where, X.px, X.py, X.pp, X.ps = "screen", s.xpX, s.xpY, s.xpPoint, sc;
+	end
+end
+function B.PlaceXPNow()
+	if B.S() then
+		B.MakeXP();
+		X.where = nil;
+		B.PlaceXP();
+	end
+end
+
+-- Edit mode's save (Edit.lua): its new place in its own units, kept in the screen's; nil: back to
+-- where it starts.
+function B.SaveXPPlace(p)
+	local s = B.S();
+	if not s then
+		return;
+	end
+	if type(p) == "table" then
+		local sc = tonumber(s.xpScale) or 1;
+		s.xpPoint, s.xpRel, s.xpX, s.xpY = p[1], p[2] or p[1], (tonumber(p[3]) or 0) * sc, (tonumber(p[4]) or 0) * sc;
+	else
+		s.xpPoint, s.xpRel, s.xpX, s.xpY = DEF.xpPoint, DEF.xpRel, DEF.xpX, DEF.xpY;
+	end
+	if X then
+		X.where = nil;
+	end
+end
+
+-- Each frame: fed to the rate's count (always, so the rate is right when it's turned on), and drawn on
+-- its own frame when it's on its own.
+function B.TickXP(now, dt)
+	local s = B.S();
+	if not s then
+		return;
+	end
+	local r = AZS_RUN;
+	if B.xpTrack and r and r.ph then
+		B.xpTrack:Feed(r.xp, r.xpn, r.lvl, RunNow(), AZS_ZONE and AZS_ZONE.run);
+	end
+	if not (s.xp and s.xpDetach) then
+		if X then
+			X:Hide();
+		end
+		return;
+	end
+	local fr, xp, need, lvl, pend = B.XP(now);
+	-- unlocked with no run: shown half full, to place it
+	local placing = not s.xpLocked;
+	if not fr and placing then
+		fr, xp, need, lvl, pend = 0.6, 72, 120, 12, 0;
+	end
+	if not fr or B.CardsUp() then
+		if X then
+			X:Hide();
+		end
+		return;
+	end
+	B.MakeXP();
+	local W = max(20, tonumber(s.xpBarWidth) or 300);
+	local h = max(1, tonumber(s.xpHeight) or 5);
+	local bd = s.xpBorder and 1 or 0;
+	if X.w ~= W or X.h ~= h then
+		X:SetWidth(W);
+		X:SetHeight(h);
+		X.w, X.h = W, h;
+	end
+	X:Show();
+	B.PlaceXP();
+	local a = tonumber(s.xpAlpha) or 1;
+	B.PaintXP(X.Q, s, now, dt, 0, 0, W, h, a, fr, xp, need, lvl, pend, 0);
+	if placing then
+		Put(X.handle, -3 - bd, -3 - bd, W + 6 + 2 * bd, h + 6 + 2 * bd, 0.75, 0.55, 1, 0.25 + 0.1 * math.sin(now * 4));
+		X.hint:ClearAllPoints();
+		X.hint:SetPoint("BOTTOM", X, "TOP", 0, (s.xpTextPos == "above" or s.xpRatePos == "above") and 16 or 5);
+		X.hint:SetText("Drag to move, right-click to lock");
+		X.hint:SetTextColor(0.85, 0.75, 1, 1);
+		X.hint:Show();
+	else
+		Off(X.handle);
+		X.hint:Hide();
+	end
+	if X.mouse ~= placing then
+		X:EnableMouse(placing);
+		X.mouse = placing;
+	end
+end
+
 function B.Paint(now, dt)
 	local s = B.S();
 	if not s then
@@ -1002,11 +1471,21 @@ function B.Paint(now, dt)
 	local hp, mx, sh, pw, pmx, kind = B.Read(now);
 	local W, H = s.width, s.height;
 	local ph = (s.power and pmx > 0) and s.powerHeight or 0;
-	local y0 = ph > 0 and ph + 1 or 0;
-	if f.w ~= W or f.h ~= H + y0 then
+	-- the experience bar: below the stack, above it, or inside the health (no room of its own)
+	local xfr, xpv, xpn, xlv, xpend = nil, nil, nil, nil, nil;
+	if s.xp and not s.xpDetach then
+		xfr, xpv, xpn, xlv, xpend = B.XP(now);
+	end
+	local xh = xfr and s.xpHeight or 0;
+	local xb = (xh > 0 and s.xpPos == "below") and xh + s.xpGap + (s.xpBorder and 1 or 0) or 0;
+	local xa = (xh > 0 and s.xpPos == "above") and xh + s.xpGap + (s.xpBorder and 1 or 0) or 0;
+	local py = xb;    -- the power bar's bottom
+	local y0 = xb + (ph > 0 and ph + 1 or 0);
+	local TH = y0 + H + xa;   -- the whole stack's height
+	if f.w ~= W or f.h ~= TH then
 		f:SetWidth(W);
-		f:SetHeight(H + y0);
-		f.w, f.h = W, H + y0;
+		f:SetHeight(TH);
+		f.w, f.h = W, TH;
 	end
 	if mx <= 0 then
 		if f.alphaSet ~= 0 then
@@ -1063,9 +1542,9 @@ function B.Paint(now, dt)
 		P.fill.path, P.fill.l, P.power.l = tex, nil, nil;
 	end
 	-- your level as a part at its left end (lw px), inside its border
-	local lw = LevelPart(s, H + y0);
+	local lw = LevelPart(s, TH);
 	-- the frame round it
-	Put(P.bg, 0, 0, W, H + y0, 0, 0, 0, a * s.bgAlpha);
+	Put(P.bg, 0, 0, W, TH, 0, 0, 0, a * s.bgAlpha);
 	if s.border then
 		-- a thin dark line round it, red and pulsing at low health
 		local low = s.lowAt > 0 and frac < s.lowAt / 100;
@@ -1073,9 +1552,9 @@ function B.Paint(now, dt)
 		local er, eg, eb, ea = 0.02 + 0.85 * pulse, 0.02 + 0.08 * pulse, 0.03, a * (0.9 + 0.1 * pulse);
 		local th = 1 + pulse;
 		Put(P.edgeB, -lw - th, -th, W + lw + 2 * th, th, er, eg, eb, ea);
-		Put(P.edgeT, -lw - th, H + y0, W + lw + 2 * th, th, er, eg, eb, ea);
-		Put(P.edgeL, -lw - th, 0, th, H + y0, er, eg, eb, ea);
-		Put(P.edgeR, W, 0, th, H + y0, er, eg, eb, ea);
+		Put(P.edgeT, -lw - th, TH, W + lw + 2 * th, th, er, eg, eb, ea);
+		Put(P.edgeL, -lw - th, 0, th, TH, er, eg, eb, ea);
+		Put(P.edgeR, W, 0, th, TH, er, eg, eb, ea);
 	else
 		Off(P.edgeB);
 		Off(P.edgeT);
@@ -1152,9 +1631,9 @@ function B.Paint(now, dt)
 	if ph > 0 then
 		local pc = POWER[kind] or POWER[0];
 		local pf = max(0, min(1, pw / pmx));
-		Put(P.powerBg, 0, 0, W, ph, pc[1] * 0.25, pc[2] * 0.25, pc[3] * 0.25, a * 0.8);
+		Put(P.powerBg, 0, py, W, ph, pc[1] * 0.25, pc[2] * 0.25, pc[3] * 0.25, a * 0.8);
 		Coords(P.power, 0, max(0.01, pf), 0, 1);
-		Put(P.power, 0, 0, W * pf, ph, pc[1], pc[2], pc[3], a);
+		Put(P.power, 0, py, W * pf, ph, pc[1], pc[2], pc[3], a);
 	else
 		Off(P.powerBg);
 		Off(P.power);
@@ -1213,9 +1692,18 @@ function B.Paint(now, dt)
 		P.shieldTextFs:Hide();
 	end
 	Level(s, W, H, y0, a, lw);
+	-- the experience bar: its width (a share of the bar's), set left, centred or right
+	if xh > 0 then
+		local xw = max(10, W * (s.xpWidth or 100) / 100);
+		local xx = (s.xpAlign == "left" and 0) or (s.xpAlign == "right" and (W - xw)) or (W - xw) / 2;
+		local xy = (s.xpPos == "below" and 0) or (s.xpPos == "above" and (y0 + H + s.xpGap + (s.xpBorder and 1 or 0))) or y0;
+		B.PaintXP(P.xpA, s, now, dt, xx, xy, xw, xh, a, xfr, xpv, xpn, xlv, xpend, lw or 0);
+	else
+		XPOff(P.xpA);
+	end
 	-- unlocked: a handle and a hint, and it takes the mouse
 	if not s.locked then
-		Put(P.handle, -3 - lw, -3, W + lw + 6, H + y0 + 6, 0.75, 0.55, 1, 0.25 + 0.1 * math.sin(now * 4));
+		Put(P.handle, -3 - lw, -3, W + lw + 6, TH + 6, 0.75, 0.55, 1, 0.25 + 0.1 * math.sin(now * 4));
 		Font(P.hint, 10);
 		P.hint:ClearAllPoints();
 		P.hint:SetPoint("BOTTOM", f, "TOP", 0, s.textPos == "above" and 16 or 4);
@@ -1871,6 +2359,8 @@ function B.Tick(now)
 	if s.hideBuild and B.buildUntil and now < B.buildUntil and B.HasBuild() and AZS_IsHudShown("build") then
 		AZS_SetHudShown("build", false);
 	end
+	-- the experience bar on its own (shown even with the hero bar off)
+	B.TickXP(now, dt);
 	-- (a Test press shows it even while it's off)
 	-- The game's cards up (a level's, a new piece of jewelry): put away. The game draws over its veil
 	-- any art its card screen shows too, so a skill's icon here would come through on the cards.
@@ -1936,7 +2426,7 @@ function B.What(print)
 	end
 end
 
--- /lairs bar [lock | unlock | test | reset | shield]
+-- /lairs bar [lock | unlock | test | reset | shield | xp [detach | attach | lock | unlock]]
 function B.Slash(rest, print)
 	local s = B.S();
 	if not s then
@@ -1952,6 +2442,18 @@ function B.Slash(rest, print)
 		B.Test();
 	elseif rest == "shield" then
 		B.ShieldDump(print);
+	elseif rest == "xp" then
+		s.xp = not s.xp;
+		B.dirty = true;
+		print("hero bar: experience bar " .. (s.xp and "on" or "off"));
+	elseif rest == "xp detach" or rest == "xp attach" then
+		-- on its own (unlocked, to place it), or back on the hero bar
+		s.xp, s.xpDetach = true, rest == "xp detach";
+		s.xpLocked = not s.xpDetach;
+		print(s.xpDetach and "experience bar on its own: drag it, right-click it to lock it" or "experience bar back on the hero bar");
+	elseif rest == "xp lock" or rest == "xp unlock" then
+		s.xpLocked = rest == "xp lock";
+		print("experience bar " .. (s.xpLocked and "locked" or "unlocked: drag it, right-click it to lock it"));
 	else
 		s.on = not s.on;
 		print("hero bar " .. (s.on and "on" or "off"));

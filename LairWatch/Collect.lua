@@ -36,7 +36,9 @@
 --   .killed, .rift (a rift's boss, known only by its banners); hands = { { t, kind, src, lvl, cards,
 --   act (pick, banish, reroll, skip, close), pick } }; gains = { { t, kind, id, act (new, up), rank,
 --   from, rarity, ilvl, text, fromText, card } }; kit = { gear, armor } (the last worn: the end
---   screen clears them); tlv (every 5 s: "hp,hpm,shield,taken,level,kills,gold,bell shield");
+--   screen clears them); tlv (every 5 s: "hp,hpm,shield,taken,level,kills,gold,bell shield,
+--   enemies alive,the horde's most,elites alive,the most enemies alive in those 5 s" (the last four from 1.34),
+--   then the experience gained so far in the run (1.36; run.xp is the run's whole)
 --   death (the game's death recap), talents, mode, party.
 
 LairWatch = LairWatch or {};
@@ -175,9 +177,33 @@ local function Store()
 	if type(d.runs) ~= "table" then
 		d.runs = {};
 	end
+	-- before 1.33.01 a run's length took the treasury's time too (the play clock): put right once,
+	-- from the end screen's time, else less the treasury time the run kept
+	if not d.secsFix then
+		d.secsFix = 1;
+		for _, r in ipairs(d.runs) do
+			if type(r) == "table" then
+				r.secs = CO.FixSecs(r);
+			end
+		end
+	end
 	return d;
 end
 CO.Store = Store;
+
+-- A run's length on the game's own clock: the end screen's time, else the length kept less any
+-- treasury time it took in (a record from before 1.33.01 kept the play clock's length).
+function CO.FixSecs(r)
+	local e = type(r.endInfo) == "table" and tonumber(r.endInfo.t);
+	if e then
+		return e;
+	end
+	local secs, play, bonus = tonumber(r.secs) or 0, tonumber(r.play), tonumber(r.playBonus) or 0;
+	if play and bonus > 0 and secs >= play - 1 then
+		return max(0, secs - bonus);
+	end
+	return secs;
+end
 
 -- ─── the run being recorded ───────────────────────────────────────────────────────────────────
 
@@ -483,7 +509,8 @@ local function OnDamage(msg)
 	end
 	Fill(run.tl, b);
 	run.dmg = total;
-	run.secs = max(run.secs or 0, t);
+	-- (the run's length is the run's own clock, as the game's: the play clock counts the treasury too)
+	run.secs = max(run.secs or 0, RunNow());
 end
 
 local function OnHeal(msg)
@@ -634,7 +661,8 @@ local function OnEnd()
 	run.result = e.result or run.result;
 	run.level = tonumber(e.lvl) or run.level;
 	run.kills = tonumber(e.kills) or run.kills;
-	run.secs = max(run.secs or 0, tonumber(e.t) or 0);
+	-- the run's length as the end screen says it (the game's own clock: no pauses, cards or treasury)
+	run.secs = tonumber(e.t) or max(run.secs or 0, RunNow());
 	-- the death recap: the blows that killed you and who dealt the most (the game's DeathLog)
 	if run.result == "dead" and type(AZS_DEATH) == "table" and type(AZS_DEATH.hits) == "table" and getn(AZS_DEATH.hits) > 0 then
 		run.death = { hits = Copy(AZS_DEATH.hits, 2), sources = Copy(AZS_DEATH.sources, 2) };
@@ -1833,7 +1861,28 @@ local function Gains(kind)
 end
 CO.Gains = Gains;
 
+-- Experience gained this run (1.36): run.xp, from the game's experience toward the next level (LW.XPTracker),
+-- on the run clock; kept through a /reload (the record's own number is where it goes on from).
+local xpT = LW.XPTracker and LW.XPTracker();
+local function XPFeed()
+	local r = AZS_RUN;
+	if not (xpT and r and run) then
+		return;
+	end
+	if xpT.key ~= run then
+		xpT:Reset(run);
+		xpT.total = tonumber(run.xp) or 0;
+	end
+	run.xp = floor(xpT:Feed(r.xp, r.xpn, r.lvl, RunNow(), run) + 0.5);
+end
+CO.XPFeed = XPFeed;
+-- Experience a minute: over the whole run, or the last `over` seconds.
+function CO.XPRate(over)
+	return xpT and xpT:Rate(RunNow(), over);
+end
+
 -- Health, shield, damage taken, level, kills and gold, every 5 s of the run.
+local peakAt, peakRun, peak = nil, nil, 0; -- the 5 s step whose most enemies alive is kept, and that most
 local function Vitals()
 	local r = AZS_RUN or {};
 	local function N(k)
@@ -1844,7 +1893,14 @@ local function Vitals()
 	for i = getn(run.tlv) + 1, b - 1 do
 		run.tlv[i] = run.tlv[i - 1] or "";
 	end
-	run.tlv[b] = string.format("%d,%d,%d,%d,%d,%d,%d,%d", N("hp"), N("hpm"), N("sh"), N("taken"), N("lvl"), N("kills"), N("gold"), N("bsh"));
+	-- the horde: enemies alive now (the game's own count, AZS_RUN.en), the most it holds, elites alive,
+	-- and the most alive at any line in this step
+	if peakAt ~= b or peakRun ~= run then
+		peakAt, peakRun, peak = b, run, 0;
+	end
+	peak = max(peak, N("en"));
+	run.tlv[b] = string.format("%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d", N("hp"), N("hpm"), N("sh"), N("taken"), N("lvl"), N("kills"), N("gold"), N("bsh"),
+		N("en"), N("enm"), N("el"), peak, tonumber(run.xp) or 0);
 	if (tonumber(r.endless) or 0) > 0 then
 		run.mode = "endless";
 	elseif (tonumber(r.hunt) or 0) > 0 then
@@ -1915,7 +1971,7 @@ local HANDLE = {
 	AZSTAKEN = function(m) run.takenSrc = List(m, { "source", "dmg" }); end,
 	AZSSHIELDS = function(m) run.shields = List(m, { "name", "shield" }); end,
 	AZSMETERAMP = function(m) run.amp = List(m, { "name", "dmg", "dps", "share", "proc", "spell" }); end,
-	AZSRUN = function() run.last = Copy(AZS_RUN, 1); run.secs = max(run.secs or 0, RunNow()); run.level = tonumber(AZS_RUN and AZS_RUN.lvl) or run.level; OnLevel(); Vitals(); end,
+	AZSRUN = function() run.last = Copy(AZS_RUN, 1); run.secs = max(run.secs or 0, RunNow()); run.level = tonumber(AZS_RUN and AZS_RUN.lvl) or run.level; OnLevel(); XPFeed(); Vitals(); end,
 };
 
 -- One line from the game: recorded, then worked into the record.

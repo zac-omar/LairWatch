@@ -5,4 +5,13 @@
 	<Binding name="LAIRWATCH_EDIT">
 		LairWatch_EditMode();
 	</Binding>
+	<Binding name="LAIRWATCH_SPOT_ADD">
+		LairWatch_SpotAdd();
+	</Binding>
+	<Binding name="LAIRWATCH_SPOT_REMOVE">
+		LairWatch_SpotRemove();
+	</Binding>
+	<Binding name="LAIRWATCH_SPOT_TOGGLE">
+		LairWatch_SpotToggle();
+	</Binding>
 </Bindings>

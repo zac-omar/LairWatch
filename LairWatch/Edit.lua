@@ -208,6 +208,9 @@ function ED.Elements()
 		-- (only where you put it: over or under your hero it goes with you)
 		Add({ key = "herobar", label = "Hero bar", frame = HB.Make(), on = hs.on and hs.anchor == "screen" or false,
 			save = HB.SavePlace, place = HB.PlaceNow, w0 = tonumber(hs.width) or 230, h0 = tonumber(hs.height) or 16 });
+		-- (1.36) the experience bar, when it's on its own
+		Add({ key = "xpbar", label = "Experience bar", frame = HB.MakeXP(), on = hs.xp and hs.xpDetach or false,
+			save = HB.SaveXPPlace, place = HB.PlaceXPNow, w0 = tonumber(hs.xpBarWidth) or 300, h0 = tonumber(hs.xpHeight) or 5 });
 	end
 	if LW.targetBar and LW.targetBar.S() then
 		local TB = LW.targetBar;

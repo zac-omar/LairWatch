@@ -76,6 +76,7 @@ local ICONS = {
 	sounds = "Interface\\Icons\\INV_Misc_Drum_02",
 	icons = "Interface\\Icons\\Spell_Holy_BorrowedTime",
 	video = "Interface\\Icons\\Spell_Nature_Sentinal",
+	speedrun = "Interface\\Icons\\INV_Misc_PocketWatch_02",
 	class = "Interface\\Icons\\INV_Misc_QuestionMark",
 	addon = "Interface\\Icons\\Ability_Hunter_Pathfinding",   -- a compass rose
 };
@@ -85,6 +86,16 @@ local W, H = 800, 600;          -- the window
 local NAV_W, LIST_W = 150, 184; -- the tabs, a page's list
 local TOP = 112;                -- where a page's list and settings start, below its heading
 local BODY_H = H - TOP - 12;
+-- The window can be resized (its corner grip): O.size is its width and height now; the pages were
+-- laid out for W by H, so each gives its rows the difference.
+O.size = { W, H };
+O.MIN_SIZE, O.MAX_SIZE = { 720, 480 }, { 1700, 1150 };
+local function DW() return (O.size[1] or W) - W; end
+local function DH() return (O.size[2] or H) - H; end
+-- Where a scrolling panel's rows stop: its design floor, lower by however much taller the window is.
+local function Floor(panel)
+	return panel.floor and (panel.floor - DH()) or -100000;
+end
 local CX = 124;                 -- where a row's controls start, right of its label
 
 -- The settings the window doesn't show: the rings round the guardians, shelved in 1.12 (kept, for
@@ -570,10 +581,10 @@ local function Layout(panel)
 			shown[i] = any;
 		end
 	end
-	local top, bottom, off = panel.top, panel.floor or -100000, panel.offset or 0;
+	local top, bottom, off = panel.top, Floor(panel), panel.offset or 0;
 	local y = top + off;
 	-- on a wide page two switches in a row share it, side by side
-	local half = panel.wide and floor((panel.wide - 28) / 2) or nil;
+	local half = panel.wide and floor((panel.wide + DW() - 28) / 2) or nil;
 	local left;   -- a switch waiting for a partner on its right
 	for i = 1, getn(rows) do
 		local row = rows[i];
@@ -589,7 +600,24 @@ local function Layout(panel)
 				left = nil;
 			end
 			row.ly = rowY - off;
-			if rowY <= top + 0.5 and rowY - row.height >= bottom then
+			-- a tall row (the spot map) shows in part as it scrolls in or out, cut to the page
+			local vt, vb = min(rowY, top), max(rowY - row.height, bottom);
+			if row.partial and vt - vb >= 24 and not (rowY <= top + 0.5 and rowY - row.height >= bottom) then
+				row:ClearAllPoints();
+				row:SetPoint("TOPLEFT", panel, "TOPLEFT", x, vt);
+				row:SetPoint("RIGHT", panel, "RIGHT", -14, 0);
+				row:SetHeight(vt - vb);
+				row.cut = true;
+				row:Show();
+				row.partial(rowY - vt, vb - (rowY - row.height));
+			elseif rowY <= top + 0.5 and rowY - row.height >= bottom then
+				if row.cut then
+					row.cut = nil;
+					row:SetHeight(row.height);
+				end
+				if row.partial then
+					row.partial(0, 0);
+				end
 				row:ClearAllPoints();
 				row:SetPoint("TOPLEFT", panel, "TOPLEFT", x, rowY);
 				if w then
@@ -628,7 +656,7 @@ local function Scrolls(panel, bottom, moreY)
 	panel.more:SetTextColor(0.5, 0.5, 0.58);
 	panel.more:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -16, moreY or 6);
 	panel.Scroll = function(delta)
-		local most = max(0, (panel.total or 0) - (panel.top - panel.floor));
+		local most = max(0, (panel.total or 0) - (panel.top - Floor(panel)));
 		if most <= 1 then
 			return false;
 		end
@@ -699,13 +727,17 @@ end
 local function Choice(panel, label, when, choices, get, set, key)
 	local row = Row(panel, label, when);
 	local buttons = {};
-	for i = 1, 5 do
-		local index = i;
+	-- as many as it has choices (5 made to start with; more as a list grows)
+	local function Make(index)
 		buttons[index] = Button(row, "", 60, 18, function()
 			set(buttons[index].value);
 			Done();
 		end);
 		buttons[index]:Hide();
+	end
+	local n = type(choices) == "table" and max(5, getn(choices)) or 5;
+	for i = 1, n do
+		Make(i);
 	end
 	row.buttons, row.key, row.get = buttons, key, get;
 	table.insert(panel.refreshers, function()
@@ -714,8 +746,11 @@ local function Choice(panel, label, when, choices, get, set, key)
 			list = list(selected) or {};
 		end
 		row.choices = list;
+		while getn(buttons) < getn(list) do
+			Make(getn(buttons) + 1);
+		end
 		local x = CX;
-		for i = 1, 5 do
+		for i = 1, getn(buttons) do
 			local b, ch = buttons[i], list[i];
 			if ch then
 				b.value = ch[1];
@@ -1439,7 +1474,7 @@ end
 local NAV_GROUPS = {
 	{ nil, { "general" } },
 	{ "IN THE ARENA", { "guardians", "arena", "bosses" } },
-	{ "ON YOUR SCREEN", { "meter", "herobar", "icons", "sounds", "video" } },
+	{ "ON YOUR SCREEN", { "meter", "speedrun", "herobar", "icons", "sounds", "video" } },
 	{ "TELEGRAPHS", { "all" } },
 };
 O.NAV_GROUPS = NAV_GROUPS;
@@ -1456,6 +1491,7 @@ local function BuildNav()
 	Tab("arena", ICONS.arena, "Arena");
 	Tab("bosses", ICONS.bosses, "Bosses");
 	Tab("meter", ICONS.meter, "Damage meter");
+	Tab("speedrun", ICONS.speedrun, "Speedrun");
 	Tab("herobar", ICONS.herobar, "Bars");
 	Tab("icons", ICONS.icons, "GhettoAuras");
 	Tab("sounds", ICONS.sounds, "Sounds");
@@ -1654,7 +1690,7 @@ local function LayoutList()
 		total = total + ui.items[i].height;
 	end
 	ui.listH = total;
-	local room = BODY_H - 8;
+	local room = BODY_H - 8 + DH();
 	if total + 6 > room then
 		room = room - 14;
 	end
@@ -1725,7 +1761,7 @@ local function BuildList()
 	ui.listMore:SetPoint("BOTTOMRIGHT", ui.list, "BOTTOMRIGHT", -10, 6);
 	ui.list:EnableMouseWheel(true);
 	ui.list:SetScript("OnMouseWheel", function(_, delta)
-		local most = max(0, (ui.listH or 0) + 6 - (ui.listRoom or (BODY_H - 8)));
+		local most = max(0, (ui.listH or 0) + 6 - (ui.listRoom or (BODY_H - 8 + DH())));
 		ui.offset = max(0, min(most, ui.offset - (delta or 0) * 22));
 		LayoutList();
 	end);
@@ -2848,7 +2884,8 @@ local function BuildHeroBar()
 	local g = Page("herobar");
 	ui.herobar = g;
 	local HB = LW.heroBar;
-	local SUBS = { { "bar", "Bar", 50 }, { "health", "Health & mana", 104 }, { "shields", "Shields", 64 }, { "icons", "Icons", 50 } };
+	local SUBS = { { "bar", "Bar", 50 }, { "health", "Health & mana", 104 }, { "shields", "Shields", 64 }, { "xp", "Experience", 84 },
+		{ "icons", "Icons", 50 } };
 	ui.heroTab = ui.heroTab or "bar";
 	local function S() return HB.S() or {}; end
 	local function Get(key) return function() return S()[key]; end; end
@@ -2955,7 +2992,7 @@ local function BuildHeroBar()
 		Confirm("Every hero bar setting goes back to its default, its place too. This can't be undone.",
 			"Reset", function() HB.Reset(); Done(); end);
 	end } });
-	Text(g, "/lairs bar", On(), function() return "shows or hides it (lock, unlock, test, reset, shield)"; end);
+	Text(g, "/lairs bar", On(), function() return "shows or hides it (lock, unlock, test, reset, shield, xp)"; end);
 
 	tab = "health";
 	Section(g, "Health");
@@ -3006,6 +3043,90 @@ local function BuildHeroBar()
 	HCheck("Hits and breaks", "shieldFx", "A flicker when it's hit, a flash when it breaks.", Yes("shield"));
 	HCheck("Bell shield", "bell", "A priest's Mythic set's bell shield: a gold band along the bar's lower part, as the game's own frame shows it.", Yes("shield"));
 	HColor("Bell colour", "bellRGB", function() return S().shield and S().bell; end);
+
+	-- the experience bar (1.35)
+	tab = "xp";
+	local XpOn = Yes("xp");
+	local function Pct100(v) return string.format("%d%%", v); end
+	local function XpText() return S().xp and S().xpText ~= "none"; end
+	local function XColor(label, key, when)
+		return Color(g, label, On(when), function() return S()[key]; end, function() return HB.Defaults()[key]; end,
+			function() S().xpStyle = "custom"; HB.dirty = true; end, "heroBar." .. key);
+	end
+	local function OnBar() return S().xp and not S().xpDetach; end
+	local function Own() return S().xp and S().xpDetach; end
+	Section(g, "Experience bar");
+	HCheck("Show it", "xp", "How far you are to your next level: on the hero bar, or on its own anywhere on the screen.");
+	HChoice("Goes", "xpDetach", { { false, "On the hero bar", 116 }, { true, "On its own", 90 } }, XpOn,
+		function(v)
+			-- on its own: unlocked at first, so it can be placed
+			S().xpDetach = v;
+			S().xpLocked = not v;
+			HB.dirty = true;
+		end);
+	HChoice("Where", "xpPos", { { "below", "Below", 60 }, { "above", "Above", 60 }, { "inside", "Inside the health", 120 } }, OnBar);
+	HStep("Height", "xpHeight", 1, 1, 30, Px, XpOn);
+	HStep("Gap", "xpGap", 1, 0, 20, Px, function() return OnBar() and S().xpPos ~= "inside"; end);
+	HStep("Width", "xpWidth", 5, 10, 100, Pct100, OnBar);
+	HChoice("Line up", "xpAlign", { { "left", "Left", 50 }, { "center", "Middle", 60 }, { "right", "Right", 50 } },
+		function() return OnBar() and (S().xpWidth or 100) < 100; end);
+	-- on its own: its own place, size and opacity
+	HCheck("Locked", "xpLocked", "Unlock it to drag it anywhere; right-click it to lock it again. Edit mode moves it too.", Own);
+	HStep("Its width", "xpBarWidth", 10, 40, 1600, Px, Own);
+	HStep("Scale", "xpScale", 0.05, 0.5, 3, Times, Own);
+	HStep("Opacity", "xpAlpha", 0.05, 0.1, 1, Pct, Own);
+	Actions(g, "Its place", On(Own), { { "Reset position", function()
+		HB.SaveXPPlace(nil);
+		Done();
+	end } });
+	local xtry = Row(g, "Try it", On(XpOn));
+	local xtest = Button(xtry, "Test", 80, 18, function() HB.Test(); Done(); end);
+	xtest:SetPoint("LEFT", xtry, "LEFT", CX, 0);
+	xtry.button = xtest;
+	xtry.tip = "Runs the bar's demo: the experience fills and levels up.";
+	table.insert(g.live, function() xtest.text:SetText(HB.Testing() and "Stop test" or "Test"); end);
+
+	Section(g, "Look");
+	HChoice("Colours", "xpStyle", { { "game", "Game", 56 }, { "gold", "Gold", 50 }, { "frost", "Frost", 52 },
+		{ "fel", "Fel", 40 }, { "ember", "Ember", 58 }, { "mono", "Mono", 52 }, { "custom", "Own", 46 } }, XpOn,
+		function(v)
+			if v == "custom" then
+				S().xpStyle = "custom";
+				HB.dirty = true;
+			else
+				HB.ApplyXPStyle(v);
+			end
+		end);
+	XColor("Fill", "xpRGB", XpOn);
+	HCheck("Gradient", "xpGradient", "The fill turns from its colour to a second one as it grows.", XpOn);
+	XColor("Fill's far end", "xpRGB2", function() return S().xp and S().xpGradient; end);
+	HChoice("Bar", "xpTexture", { { "shaded", "Shaded", 70 }, { "flat", "Flat", 60 } }, XpOn);
+	XColor("Background", "xpBgRGB", XpOn);
+	HStep("Background opacity", "xpBgAlpha", 0.05, 0, 1, Pct, XpOn);
+	HCheck("Border", "xpBorder", "A thin dark line round it.", XpOn);
+	HStep("Marks", "xpTicks", 1, 0, 20, function(v) return v > 1 and string.format("%d parts", v) or "None"; end, XpOn);
+
+	Section(g, "Numbers");
+	HChoice("Show", "xpText", { { "none", "None", 50 }, { "percent", "%", 36 }, { "value", "XP / needed", 90 },
+		{ "left", "To go", 54 }, { "both", "Both", 46 }, { "level", "Level + %", 76 } }, XpOn);
+	HChoice("At", "xpTextPos", { { "on", "Middle", 60 }, { "left", "Left", 50 }, { "right", "Right", 50 },
+		{ "outside", "Past its end", 90 }, { "above", "Above", 56 } }, XpText);
+	HStep("Size", "xpTextSize", 1, 6, 24, Px, XpText);
+	XColor("Colour", "xpTextRGB", XpText);
+
+	Section(g, "Rate");
+	local function Rate() return S().xp and S().xpRate ~= "none"; end
+	HChoice("Show", "xpRate", { { "none", "None", 50 }, { "min", "Per minute", 84 }, { "sec", "Per second", 84 }, { "both", "Both", 46 } }, XpOn);
+	HChoice("Over", "xpRateOver", { { "run", "The whole run", 104 }, { "recent", "The last minute", 116 } }, Rate);
+	HChoice("At", "xpRatePos", { { "with", "With the numbers", 124 }, { "left", "Left", 50 }, { "right", "Right", 50 },
+		{ "outside", "Past its end", 90 }, { "above", "Above", 56 }, { "below", "Below", 56 } }, Rate);
+	Text(g, "", On(Rate), function() return "On the run's clock: pauses and the level-up cards don't count."; end, nil, true);
+
+	Section(g, "Motion");
+	HCheck("Smooth", "xpSmooth", "It slides to new values instead of jumping.", XpOn);
+	HCheck("Light sweep", "xpSheen", "A soft light runs along the fill now and then.", XpOn);
+	HCheck("Level-up flash", "xpFlash", "A flash along it each time you level up.", XpOn);
+	HCheck("Level-ups waiting", "xpPending", "The level-ups you haven't picked yet, in gold beside it (+2).", XpOn);
 
 	tab = "icons";
 	Section(g, "Icons");
@@ -3319,16 +3440,6 @@ local function BuildMeter()
 	CStep(g, "Width", "meterWidth", 10, 220, 600, function(v) return string.format("%d", v); end, MW);
 	CStep(g, "Size", "meterScale", 0.05, 0.5, 2, function(v) return string.format("%d%%", floor(v * 100 + 0.5)); end, MW);
 
-	-- the splits window (Splits.lua)
-	Section(g, "Splits window");
-	CCheck(g, "Splits window", "splitsShow", "Each boss's kill time against your best run, there from the start of the run (/lairs splits)", DL);
-	local function SW() return Cfg().dpsCollect and Cfg().splitsShow; end
-	CCheck(g, "Lock it", "splitsLocked", "Can't be dragged (/lairs splits lock, /lairs splits unlock)", SW);
-	CCheck(g, "Border", "splitsBorder", "The border round the window", SW);
-	CStep(g, "Lines", "splitsRows", 1, 3, 20, function(v) return string.format("%d", v); end, SW);
-	CStep(g, "Width", "splitsWidth", 10, 160, 500, function(v) return string.format("%d", v); end, SW);
-	CStep(g, "Size", "splitsScale", 0.05, 0.5, 2, function(v) return string.format("%d%%", floor(v * 100 + 0.5)); end, SW);
-
 	Scrolls(g, -(H - TOP - 10 - 10), 6);
 	table.insert(g.refreshers, function() Layout(g); end);
 end
@@ -3430,7 +3541,7 @@ function O.Go(e)
 	panel.offset = 0;
 	Layout(panel);
 	local y = panel.top - (e.row.ly or panel.top);
-	local most = max(0, (panel.total or 0) - (panel.top - (panel.floor or -100000)));
+	local most = max(0, (panel.total or 0) - (panel.top - Floor(panel)));
 	panel.offset = max(0, min(most, y - 40));
 	Layout(panel);
 	O.flash = { row = e.row, untilT = GetTime() + 1.6 };
@@ -3900,6 +4011,946 @@ local function BuildSounds()
 end
 
 -- ─── the Video per map page: the game's live video settings, set for one map (Video.lua) ───────
+
+-- ─── map spots (Spots.lua, 1.36) ─────────────────────────────────────────────────────────────
+
+-- A box to type in, one line or many (`h` over 24: many). get() gives its text; set(text) on Enter or a
+-- click away.
+local function Input(panel, label, when, get, set, width, h)
+	local multi = h and h > 24;
+	local row = Row(panel, label, when, h or 22);
+	local box = CreateFrame("EditBox", nil, row);
+	if box.SetAutoFocus then
+		box:SetAutoFocus(false);
+	end
+	if box.SetMaxLetters then
+		box:SetMaxLetters(multi and 0 or 60);
+	end
+	if multi and box.SetMultiLine then
+		box:SetMultiLine(true);
+	end
+	if box.SetFontObject and GameFontHighlightSmall then
+		box:SetFontObject(GameFontHighlightSmall);
+	end
+	box:SetWidth(width or 230);
+	box:SetHeight((h or 22) - 4);
+	box:SetPoint("TOPLEFT", row, "TOPLEFT", multi and 0 or CX, -2);
+	box:SetBackdrop(FLAT);
+	box:SetBackdropColor(0.05, 0.05, 0.08, 0.95);
+	box:SetBackdropBorderColor(0.23, 0.24, 0.3, 1);
+	if box.SetTextInsets then
+		box:SetTextInsets(5, 5, multi and 4 or 0, multi and 4 or 0);
+	end
+	local function Save()
+		if box.dirty then
+			box.dirty = false;
+			set(box:GetText() or "");
+			Done();
+		end
+	end
+	box:SetScript("OnTextChanged", function() if box.typing then box.dirty = true; end end);
+	box:SetScript("OnEditFocusGained", function() box.typing = true; box:SetBackdropBorderColor(0.75, 0.55, 1, 1); end);
+	box:SetScript("OnEditFocusLost", function() box.typing = false; box:SetBackdropBorderColor(0.23, 0.24, 0.3, 1); Save(); end);
+	box:SetScript("OnEscapePressed", function()
+		box.dirty = false;
+		if box.ClearFocus then
+			box:ClearFocus();
+		end
+	end);
+	if not multi then
+		box:SetScript("OnEnterPressed", function()
+			if box.ClearFocus then
+				box:ClearFocus();
+			end
+			box.typing = false;
+			Save();
+		end);
+	end
+	table.insert(panel.refreshers, function()
+		if not box.typing then
+			local t = get() or "";
+			if box:GetText() ~= t then
+				box:SetText(t);
+			end
+		end
+	end);
+	row.box = box;
+	-- (a typed text: as if typed, then a click away)
+	row.Type = function(text)
+		box.typing = true;
+		box:SetText(text);
+		box.typing = false;
+		box.dirty = true;
+		Save();
+	end;
+	return row;
+end
+O.Input = Input;
+
+-- The Speedrun page (1.36): the splits window, and map spots.
+local function BuildSpots()
+	local g = Page("speedrun");
+	ui.speedrun = g;
+	ui.spots = g;
+	-- the splits window (Splits.lua; it times kills from the damage log)
+	local function DL() return Cfg().dpsCollect; end
+	Section(g, "Splits window");
+	CCheck(g, "Splits window", "splitsShow", "Each boss's kill time against your best run, there from the start of the run (/lairs splits). Needs the damage log on (Damage meter page).", DL);
+	local function SW() return Cfg().dpsCollect and Cfg().splitsShow; end
+	CCheck(g, "Lock it", "splitsLocked", "Can't be dragged (/lairs splits lock, /lairs splits unlock)", SW);
+	CCheck(g, "Border", "splitsBorder", "The border round the window", SW);
+	CStep(g, "Lines", "splitsRows", 1, 3, 20, function(v) return string.format("%d", v); end, SW);
+	CStep(g, "Width", "splitsWidth", 10, 160, 500, function(v) return string.format("%d", v); end, SW);
+	CStep(g, "Size", "splitsScale", 0.05, 0.5, 2, function(v) return string.format("%d%%", floor(v * 100 + 0.5)); end, SW);
+	Text(g, "", function() return not DL(); end, function() return "|cff8c8c99The splits come from the damage log: turn it on on the Damage meter page.|r"; end);
+
+	local SPT = LW.spots;
+	local function Maps()
+		-- the maps with spots, and the one you're on
+		local out, seen = {}, {};
+		local here = SPT.Here();
+		if here then
+			table.insert(out, here);
+			seen[here] = true;
+		end
+		for _, m in ipairs(SPT.Maps()) do
+			if not seen[m.key] then
+				table.insert(out, m.key);
+				seen[m.key] = true;
+			end
+		end
+		return out;
+	end
+	local function MapKey()
+		local maps = Maps();
+		local k = ui.spotMap;
+		for i = 1, getn(maps) do
+			if maps[i] == k then
+				return k, i, maps;
+			end
+		end
+		return maps[1], 1, maps;
+	end
+	local function Sel()
+		if not SPT.selected then
+			return nil;
+		end
+		local s, key = SPT.Find(SPT.selected);
+		if s and key == MapKey() then
+			return s;
+		end
+		return nil;
+	end
+	local function HasSel() return Sel() ~= nil; end
+	O.SpotSel = Sel;
+	table.insert(g.live, function()
+		SPT.editingAt = GetTime();
+	end);
+
+	Section(g, "Map spots");
+	CCheck(g, "Show them", "spots", "Spots you marked where the horde funnels or bunches up, drawn on their map");
+	local function On() return Cfg().spots ~= false; end
+	CCheck(g, "Names", "spotsNames", "Each spot's name over it", On);
+	CCheck(g, "Icons", "spotsIcons", "Its icon over it", On);
+	CCheck(g, "Rings", "spotsRings", "A ring on the ground round it", On);
+	CCheck(g, "Beams", "spotsBeams", "A beam of light up from it, seen from far off", On);
+	CCheck(g, "Distance", "spotsDist", "How far each spot is from you, by its name (each spot can say otherwise)", On);
+	CCheck(g, "Arrows", "spotsArrow", "An arrow at the screen's edge to each spot off the screen", On);
+	local ICON_ITEMS = {};
+	for _, k in ipairs(SPT.ICONS) do
+		table.insert(ICON_ITEMS, { k, SPT.ICON_NAMES[k] });
+	end
+	ListDrop(g, "New spot's icon", On, function() return ICON_ITEMS; end, CGet("spotsIcon"), CSet("spotsIcon"), "spotsIcon");
+	local sc = CColor(g, "Colour", "spot");
+	sc.when = On;
+	sc.tip = "Every spot's colour, but those you give a colour of their own";
+
+	Section(g, "Look");
+	CStep(g, "Shown within", "spotsView", 10, 10, 1000, Yd, On);
+	CStep(g, "Ring size", "spotsRingYd", 0.5, 0.5, 30, Yd, On);
+	CStep(g, "Ring fill", "spotsFill", 0.05, 0, 1, Pct, On);
+	CStep(g, "Icon size", "spotsIconSize", 1, 8, 64, Px, On);
+	CStep(g, "Icon height", "spotsIconUp", 0.5, 0, 20, Yd, On);
+	CStep(g, "Name size", "spotsNameSize", 1, 8, 32, Px, On);
+	CStep(g, "Beam width", "spotsBeamWidth", 0.5, 0.5, 10, Yd, On);
+	CStep(g, "Opacity", "spotsAlpha", 0.05, 0.1, 1, Pct, On);
+
+	Section(g, "Minimap");
+	CCheck(g, "Pins", "spotsMinimap", "A pin on the minimap for each spot (the one you edit here, larger)", On);
+	CCheck(g, "Keep at the edge", "spotsPinEdge", "Spots past the minimap's edge stay at its edge, faded", function() return On() and Cfg().spotsMinimap ~= false; end);
+	CStep(g, "Pin size", "spotsPinSize", 1, 6, 32, Px, function() return On() and Cfg().spotsMinimap ~= false; end);
+	CCheck(g, "Alt-click to mark", "spotsAltClick", "Alt-click the minimap to mark a spot there (at your height; nudge it here after)");
+
+	Section(g, "Mark one");
+	Actions(g, "Where you stand", nil, { { "Mark a spot here", function()
+		local s, why = SPT.MarkHere();
+		if s then
+			ui.spotMap = SPT.Here();
+			ui.spotFit = true;
+		else
+			LW.Print("can't mark a spot: " .. tostring(why) .. ".");
+		end
+		Done();
+	end } });
+	Text(g, "Key Bindings", nil, function() return "Lair Watch: mark a spot where you stand, remove the nearest, show or hide them"; end, nil, true);
+	Text(g, "/lairs spot add", nil, function() return "marks one where you stand (with a name after it if you like); remove, list, maps, on, off"; end);
+
+	-- ── the map: every spot of one map from above, to pick, drag, or add from scratch ──
+	Section(g, "Edit");
+	local mrow = Row(g, "Map", nil, 22);
+	mrow.prev = Button(mrow, "<", 20, 18, function()
+		local _, i, maps = MapKey();
+		if getn(maps) > 0 then
+			ui.spotMap, ui.spotFit = maps[(i - 2) % getn(maps) + 1], true;
+		end
+		Done();
+	end);
+	mrow.prev:SetPoint("LEFT", mrow, "LEFT", CX, 0);
+	mrow.name = Label(mrow, "", "GameFontHighlight");
+	mrow.name:SetPoint("LEFT", mrow, "LEFT", CX + 26, 0);
+	mrow.name:SetWidth(190);
+	mrow.name:SetJustifyH("LEFT");
+	mrow.next = Button(mrow, ">", 20, 18, function()
+		local _, i, maps = MapKey();
+		if getn(maps) > 0 then
+			ui.spotMap, ui.spotFit = maps[i % getn(maps) + 1], true;
+		end
+		Done();
+	end);
+	mrow.next:SetPoint("LEFT", mrow, "LEFT", CX + 220, 0);
+	mrow.here = Button(mrow, "This map", 70, 18, function()
+		ui.spotMap, ui.spotFit = SPT.Here(), true;
+		Done();
+	end);
+	mrow.here:SetPoint("LEFT", mrow, "LEFT", CX + 246, 0);
+	table.insert(g.refreshers, function()
+		local k = MapKey();
+		local n = k and getn(SPT.List(k)) or 0;
+		mrow.name:SetText(k and (SPT.MapName(k) .. string.format("  |cffbf8cff(%d)|r", n)) or "|cff8c8c99No map yet: enter a run|r");
+	end);
+
+	local MH = 260;
+	-- the part of the map on the page (it's cut as the page scrolls): its own units from its bottom, lo to hi
+	local CL = { lo = 0, hi = MH };
+	O.spotClip = CL;
+	local crow = Row(g, "", function() return MapKey() ~= nil; end, MH + 8);
+	local cv = CreateFrame("Frame", nil, crow);
+	cv:SetPoint("TOPLEFT", crow, "TOPLEFT", 0, -4);
+	cv:SetHeight(MH);
+	cv:SetWidth(400);
+	cv:SetBackdrop(FLAT);
+	cv:SetBackdropColor(0.035, 0.04, 0.055, 1);
+	cv:SetBackdropBorderColor(0.23, 0.24, 0.3, 1);
+	cv:EnableMouse(true);
+	cv:EnableMouseWheel(true);
+	ui.spotCanvas = cv;
+	-- (Layout: `cutTop` of the row above the page, `cutBot` below it; the map follows)
+	crow.partial = function(cutTop, cutBot)
+		local hi = MH - max(0, cutTop - 4);
+		local lo = max(0, cutBot - 4);
+		if CL.hi == hi and CL.lo == lo then
+			return;
+		end
+		CL.hi, CL.lo = hi, lo;
+		cv:ClearAllPoints();
+		cv:SetPoint("TOPLEFT", crow, "TOPLEFT", 0, -(max(4, cutTop) - cutTop));
+		if hi - lo >= 6 then
+			cv:SetHeight(hi - lo);
+			cv:Show();
+			if crow.repaint then
+				crow.repaint();
+			end
+		else
+			cv:Hide();
+		end
+	end;
+	local V = { cx = 0, cy = 0, ypp = 0.5 };   -- world x, y at its middle; yards a pixel
+	O.spotView = V;
+	local lines, marks, texts, tiles = {}, {}, {}, {};
+	local function CW() return cv.w or 400; end
+	local function Line(i)
+		local t = lines[i];
+		if not t then
+			t = Piece(cv:CreateTexture(nil, "BORDER"));
+			lines[i] = t;
+		end
+		return t;
+	end
+	local function Tile(i)
+		local t = tiles[i];
+		if not t then
+			t = cv:CreateTexture(nil, "BACKGROUND");
+			if t.SetDrawLayer then
+				t:SetDrawLayer("BACKGROUND", 1);
+			end
+			tiles[i] = t;
+		end
+		return t;
+	end
+	local function Mark(i)
+		local m = marks[i];
+		if not m then
+			m = CreateFrame("Frame", nil, cv);
+			m:SetWidth(16);
+			m:SetHeight(16);
+			m.ring = m:CreateTexture(nil, "BACKGROUND");
+			m.ring:SetTexture(ROUND);
+			m.ring:SetPoint("CENTER", m, "CENTER", 0, 0);
+			m.icon = m:CreateTexture(nil, "ARTWORK");
+			m.icon:SetAllPoints(m);
+			m.label = Label(m, "");
+			m.label:SetPoint("TOP", m, "BOTTOM", 0, -1);
+			marks[i] = m;
+		end
+		return m;
+	end
+	local function Txt(i)
+		local t = texts[i];
+		if not t then
+			t = Label(cv, "");
+			texts[i] = t;
+		end
+		return t;
+	end
+	-- world to the map's own units (from its bottom left), and back; north is up
+	local function ToCv(x, y)
+		return CW() / 2 - (y - V.cy) / V.ypp, MH / 2 + (x - V.cx) / V.ypp;
+	end
+	local function FromCv(lx, ly)
+		return V.cx + (ly - MH / 2) * V.ypp, V.cy - (lx - CW() / 2) * V.ypp;
+	end
+	O.SpotToCv, O.SpotFromCv = ToCv, FromCv;
+	-- The game's world map of this map, under it all: its 12 pieces placed in the world as learnt
+	-- (Spots.lua: SP.LearnFrame), each cut to the frame (the game draws no part of a texture outside
+	-- its frame for it).
+	local function PaintTiles(key)
+		local n = 0;
+		local f = key and SPT.Frame0(key);
+		for _, tl in ipairs(SPT.Tiles(f)) do
+			local l, top = ToCv(tl.x0, tl.y0);
+			local r, bot = ToCv(tl.x1, tl.y1);
+			local cl, cr, ct, cb = max(0, l), min(CW(), r), min(CL.hi, top), max(CL.lo, bot);
+			if cr > cl + 0.5 and ct > cb + 0.5 then
+				n = n + 1;
+				local t = Tile(n);
+				t:SetTexture(tl.path);
+				t:SetTexCoord((cl - l) / (r - l), (cr - l) / (r - l), (top - ct) / (top - bot), (top - cb) / (top - bot));
+				t:ClearAllPoints();
+				t:SetPoint("BOTTOMLEFT", cv, "BOTTOMLEFT", cl, cb - CL.lo);
+				t:SetWidth(cr - cl);
+				t:SetHeight(ct - cb);
+				t:SetVertexColor(0.8, 0.8, 0.8, 1);
+				t.tile = tl;
+				t:Show();
+			end
+		end
+		for i = n + 1, getn(tiles) do
+			tiles[i]:Hide();
+			tiles[i].tile = nil;
+		end
+		ui.spotTiles = n;
+		return f ~= nil;
+	end
+	-- the whole map's spots in view (and you, on it), at least 60 yd across
+	local function Fit()
+		local key = MapKey();
+		local xs, ys = {}, {};
+		for _, s in ipairs(key and SPT.List(key) or {}) do
+			table.insert(xs, s.x);
+			table.insert(ys, s.y);
+		end
+		local hx, hy = SPT.Hero();
+		if hx and key == SPT.Here() then
+			table.insert(xs, hx);
+			table.insert(ys, hy);
+		end
+		-- with no spots, the whole of the game's map
+		local f = key and SPT.Frame0(key);
+		if getn(xs) == 0 and f then
+			xs = { f.top, f.top - f.height };
+			ys = { f.left, f.left - f.width };
+		end
+		if getn(xs) == 0 then
+			return;
+		end
+		local x0, x1, y0, y1 = xs[1], xs[1], ys[1], ys[1];
+		for i = 2, getn(xs) do
+			x0, x1, y0, y1 = min(x0, xs[i]), max(x1, xs[i]), min(y0, ys[i]), max(y1, ys[i]);
+		end
+		V.cx, V.cy = (x0 + x1) / 2, (y0 + y1) / 2;
+		V.ypp = max(60 / min(CW(), MH), (x1 - x0 + 30) / MH, (y1 - y0 + 30) / CW());
+	end
+	O.SpotFit = Fit;
+	local function Paint()
+		local w = max(300, g.wide - 30 + DW());
+		if cv.w ~= w then
+			cv:SetWidth(w);
+			cv.w = w;
+		end
+		-- a map first shown here (or its game map first known): the whole of it, centred
+		local k0 = MapKey();
+		local fr0 = k0 and SPT.Frame0(k0);
+		if V.key ~= k0 or (fr0 and not V.framed) then
+			V.key, V.framed = k0, fr0 and true or false;
+			ui.spotFit = false;
+			if fr0 then
+				V.cx, V.cy = fr0.top - fr0.height / 2, fr0.left - fr0.width / 2;
+				V.ypp = max(fr0.height / MH, fr0.width / CW());
+			else
+				Fit();
+			end
+		elseif ui.spotFit then
+			ui.spotFit = false;
+			Fit();
+		end
+		local w = max(300, g.wide - 30 + DW());
+		if cv.w ~= w then
+			cv:SetWidth(w);
+			cv.w = w;
+		end
+		local key = MapKey();
+		local hasMap = PaintTiles(key);
+		-- the grid: lines every so many yards (10, 25, 50, 100...), as the zoom has it
+		local span = V.ypp * 60;
+		local stepYd = 10;
+		for _, st in ipairs({ 10, 25, 50, 100, 250, 500, 1000 }) do
+			stepYd = st;
+			if st >= span then
+				break;
+			end
+		end
+		local nl, nt = 0, 0;
+		local x0w, y0w = FromCv(0, 0);
+		local x1w, y1w = FromCv(CW(), MH);
+		for gx = math.ceil(x0w / stepYd) * stepYd, x1w, stepYd do
+			local _, ly = ToCv(gx, V.cy);
+			if ly >= CL.lo + 1 and ly <= CL.hi - 1 then
+			nl = nl + 1;
+			local t = Line(nl);
+			t:ClearAllPoints();
+			t:SetPoint("BOTTOMLEFT", cv, "BOTTOMLEFT", 1, ly - CL.lo);
+			t:SetWidth(CW() - 2);
+			t:SetHeight(1);
+			t:SetVertexColor(1, 1, 1, hasMap and 0.04 or 0.06);
+			t:Show();
+			end
+		end
+		for gy = math.ceil(y1w / stepYd) * stepYd, y0w, stepYd do
+			local lx = ToCv(V.cx, gy);
+			nl = nl + 1;
+			local t = Line(nl);
+			t:ClearAllPoints();
+			t:SetPoint("BOTTOMLEFT", cv, "BOTTOMLEFT", lx, 1);
+			t:SetWidth(1);
+			t:SetHeight(max(1, CL.hi - CL.lo - 2));
+			t:SetVertexColor(1, 1, 1, hasMap and 0.04 or 0.06);
+			t:Show();
+		end
+		for i = nl + 1, getn(lines) do
+			lines[i]:Hide();
+		end
+		nt = nt + 1;
+		local sc = Txt(nt);
+		sc:ClearAllPoints();
+		sc:SetPoint("BOTTOMLEFT", cv, "BOTTOMLEFT", 6, 4);
+		sc:SetText(string.format("|cff8c8c99grid %d yd|r", stepYd));
+		sc:Show();
+		nt = nt + 1;
+		local nn = Txt(nt);
+		nn:ClearAllPoints();
+		nn:SetPoint("TOP", cv, "TOP", 0, -4);
+		nn:SetText("|cffbf8cffN|r");
+		nn:Show();
+		if not hasMap then
+			nt = nt + 1;
+			local nm = Txt(nt);
+			nm:ClearAllPoints();
+			nm:SetPoint("BOTTOMRIGHT", cv, "BOTTOMRIGHT", -6, 4);
+			nm:SetText("|cff8c8c99The game's map shows here once you've stood on this map|r");
+			nm:Show();
+		end
+		if ui.spotAdd then
+			nt = nt + 1;
+			local hint = Txt(nt);
+			hint:ClearAllPoints();
+			hint:SetPoint("TOPLEFT", cv, "TOPLEFT", 6, -4);
+			hint:SetText("|cffffd24dClick where the new spot goes (right-click: cancel)|r");
+			hint:Show();
+		end
+		for i = nt + 1, getn(texts) do
+			texts[i]:Hide();
+		end
+		-- the spots, and you on this map
+		local n = 0;
+		local sel = Sel();
+		for _, s in ipairs(key and SPT.List(key) or {}) do
+			local lx, ly = ToCv(s.x, s.y);
+			-- (room under it for its name when the map is cut at the page's foot)
+			if lx >= 4 and lx <= CW() - 4 and ly >= CL.lo + (CL.lo > 0 and 20 or 4) and ly <= CL.hi - 4 then
+				n = n + 1;
+				local m = Mark(n);
+				m.spot = s;
+				local big = sel == s;
+				local sz = big and 22 or 16;
+				m:SetWidth(sz);
+				m:SetHeight(sz);
+				m:ClearAllPoints();
+				m:SetPoint("CENTER", cv, "BOTTOMLEFT", lx, ly - CL.lo);
+				m.icon:SetTexture(SPT.IconPath(s.icon or "skull") or SOLID);
+				local c = SPT.Color(s);
+				-- its ring at its own size, when that's more than a few pixels
+				local rp = max(sz + 6, 2 * SPT.Radius(s) / V.ypp);
+				m.ring:SetWidth(rp);
+				m.ring:SetHeight(rp);
+				m.ring:SetVertexColor(c[1], c[2], c[3], big and 0.55 or 0.3);
+				m.label:SetText(s.name or "");
+				m.label:SetTextColor(big and 1 or 0.8, big and 0.85 or 0.8, big and 0.4 or 0.85);
+				m:SetAlpha(s.on == false and 0.4 or 1);
+				m:Show();
+			end
+		end
+		for i = n + 1, getn(marks) do
+			marks[i]:Hide();
+			marks[i].spot = nil;
+		end
+		if not cv.you then
+			cv.you = cv:CreateTexture(nil, "OVERLAY");
+			cv.you:SetTexture("Interface\\Minimap\\MinimapArrow");
+			cv.you:SetWidth(20);
+			cv.you:SetHeight(20);
+		end
+		local hx, hy = SPT.Hero();
+		local yx, yy;
+		if hx and key == SPT.Here() then
+			yx, yy = ToCv(hx, hy);
+		end
+		if yx and yx >= 4 and yx <= CW() - 4 and yy >= CL.lo + 4 and yy <= CL.hi - 4 then
+			cv.you:ClearAllPoints();
+			cv.you:SetPoint("CENTER", cv, "BOTTOMLEFT", yx, yy - CL.lo);
+			cv.you:Show();
+		else
+			cv.you:Hide();
+		end
+	end
+	table.insert(g.refreshers, Paint);
+	table.insert(g.live, Paint);
+	crow.repaint = Paint;
+	-- the mouse: a press on a spot picks it (and drags it); elsewhere it drags the map; in add mode it
+	-- adds a spot there. Local units, from the map's bottom left.
+	local function Hit(lx, ly)
+		local best, bd;
+		for _, m in ipairs(marks) do
+			if m.spot and m.shown ~= false then
+				local sx, sy = ToCv(m.spot.x, m.spot.y);
+				local d = math.sqrt((sx - lx) ^ 2 + (sy - ly) ^ 2);
+				if d <= 11 and (not bd or d < bd) then
+					best, bd = m.spot, d;
+				end
+			end
+		end
+		return best;
+	end
+	function O.SpotPress(lx, ly, button)
+		local key = MapKey();
+		if not key then
+			return;
+		end
+		if button == "RightButton" then
+			ui.spotAdd = false;
+			Done();
+			return;
+		end
+		if ui.spotAdd then
+			local x, y = FromCv(lx, ly);
+			-- its height: yours on this map, else the spots' there, else 0
+			local z;
+			local hx, hy, hz = SPT.Hero();
+			if hx and key == SPT.Here() then
+				z = hz;
+			else
+				local list, sum = SPT.List(key), 0;
+				for _, s in ipairs(list) do
+					sum = sum + (tonumber(s.z) or 0);
+				end
+				z = getn(list) > 0 and sum / getn(list) or 0;
+			end
+			local s = SPT.Add(key, x, y, z);
+			if s then
+				SPT.selected = s.id;
+			end
+			ui.spotAdd = false;
+			Done();
+			return;
+		end
+		local s = Hit(lx, ly);
+		if s then
+			SPT.selected = s.id;
+			cv.drag = { spot = s, lx = lx, ly = ly, x = s.x, y = s.y, moved = false };
+		else
+			cv.drag = { pan = true, lx = lx, ly = ly, cx = V.cx, cy = V.cy };
+		end
+		Done();
+	end
+	function O.SpotMove(lx, ly)
+		local d = cv.drag;
+		if not d then
+			return;
+		end
+		if d.spot then
+			if math.abs(lx - d.lx) + math.abs(ly - d.ly) >= 3 then
+				d.moved = true;
+			end
+			if d.moved then
+				d.spot.x = d.x + (ly - d.ly) * V.ypp;
+				d.spot.y = d.y - (lx - d.lx) * V.ypp;
+			end
+		else
+			V.cx = d.cx - (ly - d.ly) * V.ypp;
+			V.cy = d.cy + (lx - d.lx) * V.ypp;
+		end
+		Paint();
+	end
+	function O.SpotRelease()
+		cv.drag = nil;
+		Done();
+	end
+	function O.SpotZoom(delta, lx, ly)
+		lx, ly = lx or CW() / 2, ly or MH / 2;
+		local x, y = FromCv(lx, ly);
+		V.ypp = max(0.02, min(20, V.ypp * (delta > 0 and 0.8 or 1.25)));
+		-- the point under the cursor stays there
+		local x2, y2 = FromCv(lx, ly);
+		V.cx, V.cy = V.cx + (x - x2), V.cy + (y - y2);
+		Paint();
+	end
+	local function Local()
+		local x, y = GetCursorPosition();
+		local sc = (cv.GetEffectiveScale and cv:GetEffectiveScale()) or 1;
+		local left = cv:GetLeft() or 0;
+		local bottom = cv.GetBottom and cv:GetBottom() or ((cv:GetTop() or 0) - (CL.hi - CL.lo));
+		return x / sc - left, y / sc - bottom + CL.lo;
+	end
+	cv:SetScript("OnMouseDown", function(_, button)
+		local lx, ly = Local();
+		O.SpotPress(lx, ly, button);
+		if cv.drag then
+			cv:SetScript("OnUpdate", function()
+				O.SpotMove(Local());
+			end);
+		end
+	end);
+	cv:SetScript("OnMouseUp", function()
+		cv:SetScript("OnUpdate", nil);
+		if cv.drag then
+			O.SpotRelease();
+		end
+	end);
+	-- the wheel scrolls the page as over any other row (1.36.03: it caught the page's scrolling); with Ctrl
+	-- held it zooms the map
+	cv:SetScript("OnMouseWheel", function(_, delta)
+		if IsControlKeyDown and IsControlKeyDown() then
+			local lx, ly = Local();
+			O.SpotZoom(delta, lx, ly);
+		elseif g.Scroll then
+			g.Scroll(delta);
+		end
+	end);
+	cv:SetScript("OnHide", function()
+		cv:SetScript("OnUpdate", nil);
+		cv.drag = nil;
+		ui.spotAdd = false;
+	end);
+	-- under it: add from scratch, fit, zoom
+	local brow = Row(g, "", function() return MapKey() ~= nil; end, 22);
+	brow.add = Button(brow, "Add on the map", 110, 18, function()
+		ui.spotAdd = not ui.spotAdd;
+		Done();
+	end);
+	brow.add:SetPoint("LEFT", brow, "LEFT", 0, 0);
+	brow.fit = Button(brow, "Fit", 40, 18, function() Fit(); Done(); end);
+	brow.fit:SetPoint("LEFT", brow.add, "RIGHT", 6, 0);
+	brow.whole = Button(brow, "Whole map", 76, 18, function()
+		local f = SPT.Frame0(MapKey());
+		if f then
+			V.cx, V.cy = f.top - f.height / 2, f.left - f.width / 2;
+			V.ypp = max(f.height / MH, f.width / CW());
+		else
+			Fit();
+		end
+		Done();
+	end);
+	brow.whole:SetPoint("LEFT", brow.fit, "RIGHT", 2, 0);
+	brow.zin = Button(brow, "+", 22, 18, function() O.SpotZoom(1); end);
+	brow.zin:SetPoint("LEFT", brow.whole, "RIGHT", 6, 0);
+	brow.zout = Button(brow, "-", 22, 18, function() O.SpotZoom(-1); end);
+	brow.zout:SetPoint("LEFT", brow.zin, "RIGHT", 2, 0);
+	brow.all = Button(brow, "Show all", 70, 18, function()
+		for _, s in ipairs(SPT.List(MapKey())) do
+			s.on = true;
+		end
+		Done();
+	end);
+	brow.all:SetPoint("LEFT", brow.zout, "RIGHT", 12, 0);
+	brow.none = Button(brow, "Hide all", 64, 18, function()
+		for _, s in ipairs(SPT.List(MapKey())) do
+			s.on = false;
+		end
+		Done();
+	end);
+	brow.none:SetPoint("LEFT", brow.all, "RIGHT", 2, 0);
+	table.insert(g.refreshers, function()
+		SetActive(brow.add, ui.spotAdd and true or false);
+	end);
+	ui.spotButtons = brow;
+	Text(g, "", function() return MapKey() ~= nil; end, function()
+		return "|cff8c8c99Click a spot to edit or drag it. Drag the map to look round; Ctrl and the wheel zoom.|r";
+	end);
+
+	-- the spot picked: < its name >, everything about it
+	local prow = Row(g, "Spot", function() return MapKey() ~= nil and getn(SPT.List(MapKey())) > 0; end, 22);
+	local function Step(n)
+		local list = SPT.List(MapKey());
+		if getn(list) == 0 then
+			return;
+		end
+		local i = 0;
+		for k, s in ipairs(list) do
+			if s.id == SPT.selected then
+				i = k;
+			end
+		end
+		i = (i - 1 + n) % getn(list) + 1;
+		SPT.selected = list[i].id;
+		Done();
+	end
+	prow.prev = Button(prow, "<", 20, 18, function() Step(-1); end);
+	prow.prev:SetPoint("LEFT", prow, "LEFT", CX, 0);
+	prow.name = Label(prow, "", "GameFontHighlight");
+	prow.name:SetPoint("LEFT", prow, "LEFT", CX + 26, 0);
+	prow.name:SetWidth(260);
+	prow.name:SetJustifyH("LEFT");
+	prow.next = Button(prow, ">", 20, 18, function() Step(1); end);
+	prow.next:SetPoint("LEFT", prow, "LEFT", CX + 290, 0);
+	table.insert(g.refreshers, function()
+		local s = Sel();
+		local list = SPT.List(MapKey());
+		local i = 0;
+		for k, e in ipairs(list) do
+			if s and e.id == s.id then
+				i = k;
+			end
+		end
+		prow.name:SetText(s and string.format("%s  |cff8c8c99%d of %d|r", s.name, i, getn(list)) or "|cff8c8c99None picked: click one on the map|r");
+	end);
+	Input(g, "Name", HasSel, function() local s = Sel(); return s and s.name or ""; end, function(t)
+		local s = Sel();
+		if s then
+			local c = SPT.Clean(t, SPT.NAME_LEN);
+			if c ~= "" then
+				s.name = c;
+			end
+		end
+	end);
+	Check(g, "Shown", HasSel, function() local s = Sel(); return s and s.on ~= false; end, function(v)
+		local s = Sel();
+		if s then
+			s.on = v and true or false;
+		end
+	end, "Off: it isn't drawn or pinned (it stays here to turn on again)", "spot.on");
+	ListDrop(g, "Icon", HasSel, function() return ICON_ITEMS; end, function() local s = Sel(); return s and s.icon or "skull"; end, function(v)
+		local s = Sel();
+		if s then
+			s.icon = v;
+		end
+	end, "spot.icon");
+	local crow2 = Color(g, "Colour", HasSel, function()
+		local s = Sel();
+		if not s then
+			return { 1, 1, 1 };
+		end
+		if type(s.color) ~= "table" then
+			local k = SPT.Color(s);
+			s.color = { k[1], k[2], k[3] };
+		end
+		return s.color;
+	end, function()
+		local k = SPT.Color({});
+		return { k[1], k[2], k[3] };
+	end, nil, "spot.color");
+	crow2.tip = "Its own colour (the one for all spots, above, until you pick one)";
+	Stepper(g, "Its ring", HasSel, function() local s = Sel(); return s and tonumber(s.radius) or 0; end, function(v)
+		local s = Sel();
+		if s then
+			s.radius = v > 0 and v or nil;
+		end
+	end, 0.5, 0, 30, function(v) return v > 0 and Yd(v) or "As above"; end, "spot.radius");
+	local PARTN = { name = "Its name", icon = "Its icon", ring = "Its ring", beam = "Its beam", dist = "Its distance" };
+	for _, part in ipairs(SPT.PARTS) do
+		local p = part;
+		Choice(g, PARTN[p] .. " shows", HasSel, { { "default", "As above", 70 }, { "on", "Always", 60 }, { "off", "Never", 56 } },
+			function()
+				local s = Sel();
+				if not (s and type(s.show) == "table") or s.show[p] == nil then
+					return "default";
+				end
+				return s.show[p] and "on" or "off";
+			end,
+			function(v)
+				local s = Sel();
+				if not s then
+					return;
+				end
+				if v == "default" then
+					if type(s.show) == "table" then
+						s.show[p] = nil;
+						if not next(s.show) then
+							s.show = nil;
+						end
+					end
+				else
+					s.show = type(s.show) == "table" and s.show or {};
+					s.show[p] = v == "on";
+				end
+			end, "spot.show." .. p);
+	end
+	-- where it is: x north, y west, z up (yards), nudged or typed
+	for _, axis in ipairs({ { "x", "X (north)" }, { "y", "Y (west)" }, { "z", "Z (height)" } }) do
+		local a = axis[1];
+		local r = Stepper(g, axis[2], HasSel, function() local s = Sel(); return s and tonumber(s[a]) or 0; end, function(v)
+			local s = Sel();
+			if s then
+				s[a] = v;
+			end
+		end, 0.25, -100000, 100000, function(v) return string.format("%.2f", v); end, "spot." .. a);
+		r.tip = "Shift: a yard and a quarter at a time; click the number to type it";
+		if r.track then
+			r.track:Hide();
+			r.track.Show = function() end;
+		end
+	end
+	Actions(g, "This spot", HasSel, { { "Move it to where I stand", function()
+		local s = Sel();
+		local hx, hy, hz = SPT.Hero();
+		if s and hx and MapKey() == SPT.Here() then
+			s.x, s.y, s.z = hx, hy, hz;
+		end
+		Done();
+	end }, { "Delete it", function()
+		local s = Sel();
+		if s then
+			Confirm("Delete the spot \"" .. s.name .. "\"? This can't be undone (unless you exported it).", "Delete", function()
+				SPT.Remove(s.id);
+				Done();
+			end);
+		end
+	end } });
+	Input(g, "Note", HasSel, function() local s = Sel(); return s and s.note or ""; end, function(t)
+		local s = Sel();
+		if s then
+			local c = SPT.Clean(t, SPT.NOTE_LEN);
+			s.note = c ~= "" and c or nil;
+		end
+	end, 300);
+	Input(g, "Tags", HasSel, function()
+		local s = Sel();
+		return s and type(s.tags) == "table" and table.concat(s.tags, ", ") or "";
+	end, function(t)
+		local s = Sel();
+		if not s then
+			return;
+		end
+		local tags = {};
+		for w in string.gmatch(t, "[^,]+") do
+			local c = SPT.Clean(w, SPT.TAG_LEN);
+			if c ~= "" and getn(tags) < SPT.TAGS then
+				table.insert(tags, c);
+			end
+		end
+		s.tags = getn(tags) > 0 and tags or nil;
+	end, 300);
+	Actions(g, "This map", function() return MapKey() ~= nil and getn(SPT.List(MapKey())) > 0; end, { { "Delete every spot on this map", function()
+		local key = MapKey();
+		Confirm(string.format("Delete all %d spots on %s? This can't be undone (unless you exported them).", getn(SPT.List(key)), SPT.MapName(key)),
+			"Delete", function()
+				local d = SPT.DB();
+				-- (its map's place kept: it isn't a spot)
+				d.maps[key].list = {};
+				SPT.selected = nil;
+				Done();
+			end);
+	end } });
+
+	-- ── sharing: as text (JSON), to paste here or into a page outside the game ──
+	Section(g, "Share");
+	ui.spotWhat = ui.spotWhat or "map";
+	ui.spotHow = ui.spotHow or "add";
+	Choice(g, "Export", nil, { { "map", "This map", 70 }, { "all", "Every map", 80 } }, function() return ui.spotWhat; end,
+		function(v) ui.spotWhat = v; end);
+	local xrow = Row(g, "", nil, 22);
+	xrow.go = Button(xrow, "Export", 70, 18, function()
+		local text, n = SPT.Export(ui.spotWhat == "map" and MapKey() or nil, true);
+		ui.spotText = text;
+		ui.spotSaid = n > 0 and string.format("Exported %d map%s: select all (Ctrl+A) and copy (Ctrl+C).", n, n == 1 and "" or "s") or "Nothing to export yet.";
+		if ui.spotBox then
+			ui.spotBox.box:SetText(text);
+			if ui.spotBox.box.SetFocus then
+				ui.spotBox.box:SetFocus();
+			end
+			if ui.spotBox.box.HighlightText then
+				ui.spotBox.box:HighlightText();
+			end
+		end
+		Done();
+	end);
+	xrow.go:SetPoint("LEFT", xrow, "LEFT", CX, 0);
+	xrow.clear = Button(xrow, "Clear", 56, 18, function()
+		ui.spotText, ui.spotSaid = "", nil;
+		if ui.spotBox then
+			ui.spotBox.box:SetText("");
+		end
+		Done();
+	end);
+	xrow.clear:SetPoint("LEFT", xrow.go, "RIGHT", 6, 0);
+	ui.spotExport = xrow;
+	local box = Input(g, "", nil, function() return ui.spotText or ""; end, function(t) ui.spotText = t; end, max(300, g.wide - 30), 130);
+	box.tip = "Paste spots here to import them, or export yours into it to copy";
+	ui.spotBox = box;
+	table.insert(g.refreshers, function()
+		box.box:SetWidth(max(300, g.wide - 30 + DW()));
+	end);
+	Choice(g, "Import as", nil, { { "add", "Add to mine", 90 }, { "maps", "Replace those maps", 132 }, { "all", "Replace all of mine", 136 } },
+		function() return ui.spotHow; end, function(v) ui.spotHow = v; end);
+	local irow = Row(g, "", nil, 22);
+	irow.go = Button(irow, "Import", 70, 18, function()
+		local text = ui.spotBox and ui.spotBox.box:GetText() or ui.spotText;
+		local function Run()
+			local sum, why = SPT.Import(text, ui.spotHow);
+			if sum then
+				ui.spotSaid = string.format("Imported %d spot%s on %d map%s%s%s.", sum.added, sum.added == 1 and "" or "s", sum.maps, sum.maps == 1 and "" or "s",
+					sum.skipped > 0 and string.format(", %d you already had passed over", sum.skipped) or "",
+					sum.bad > 0 and string.format(", %d that couldn't be read left out", sum.bad) or "");
+				ui.spotFit = true;
+			else
+				ui.spotSaid = "Not imported: " .. tostring(why) .. ".";
+			end
+			Done();
+		end
+		if ui.spotHow == "all" and SPT.Count() > 0 then
+			Confirm(string.format("Replace all %d of your spots with the ones pasted? This can't be undone.", SPT.Count()), "Replace", Run);
+		else
+			Run();
+		end
+	end);
+	irow.go:SetPoint("LEFT", irow, "LEFT", CX, 0);
+	ui.spotImport = irow;
+	local said = Text(g, "", function() return ui.spotSaid ~= nil; end, function() return ui.spotSaid or ""; end);
+	ui.spotSaidRow = said;
+	Text(g, "", nil, function()
+		return "The text is JSON (format \"lairwatch-spots\", version 1): x, y, z in the game's yards, with each spot's name, icon, colour, note and tags, and where its map lies, so other tools and pages can read it too.";
+	end, nil, true);
+	Scrolls(g, -(H - TOP - 10 - 10), 6);
+	table.insert(g.refreshers, function() Layout(g); end);
+end
 
 local function BuildVideo()
 	local g = Page("video");
@@ -4379,12 +5430,148 @@ local function BuildIcons()
 	table.insert(g.refreshers, function() Layout(g); end);
 end
 
+-- The window's size: kept (LairWatchDB.optionsSize), its pages laid out again to fit.
+function O.Resize(w, h, save)
+	w = max(O.MIN_SIZE[1], min(O.MAX_SIZE[1], floor((tonumber(w) or W) + 0.5)));
+	h = max(O.MIN_SIZE[2], min(O.MAX_SIZE[2], floor((tonumber(h) or H) + 0.5)));
+	O.size = { w, h };
+	if win and (win:GetWidth() ~= w or win:GetHeight() ~= h) then
+		win:SetWidth(w);
+		win:SetHeight(h);
+	end
+	if save then
+		local _, db = LW.Settings();
+		if db then
+			if w == W and h == H then
+				db.optionsSize = nil;
+			else
+				db.optionsSize = { w, h };
+			end
+		end
+	end
+	for _, panel in ipairs(O.panels) do
+		if panel:IsShown() then
+			Layout(panel);
+		end
+	end
+	if ui.panel and ui.panel:IsShown() then
+		Layout(ui.panel);
+	end
+	if ui.list and ui.list:IsShown() then
+		LayoutList();
+	end
+end
+
+-- A grip in the window's corner: drag it to resize the window; right-click it for the first size.
+local function BuildGrip()
+	if win.SetResizable then
+		win:SetResizable(true);
+	end
+	if win.SetMinResize then
+		win:SetMinResize(O.MIN_SIZE[1], O.MIN_SIZE[2]);
+	end
+	if win.SetMaxResize then
+		win:SetMaxResize(O.MAX_SIZE[1], O.MAX_SIZE[2]);
+	end
+	local g = CreateFrame("Button", nil, win);
+	ui.grip = g;
+	g:SetWidth(16);
+	g:SetHeight(16);
+	g:SetPoint("BOTTOMRIGHT", win, "BOTTOMRIGHT", -2, 2);
+	g:SetFrameLevel((win:GetFrameLevel() or 1) + 20);
+	g:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up");
+	g:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight");
+	g:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down");
+	if g.RegisterForClicks then
+		g:RegisterForClicks("LeftButtonUp", "RightButtonUp");
+	end
+	-- Dragging it: the window's size follows the mouse, worked out here each frame (1.36.01: not the
+	-- game's own StartSizing, which fought the layout as the window changed under it and jittered). The
+	-- window is held by its top left corner first, so it grows right and down from where it stands.
+	local function Cursor()
+		local x, y = GetCursorPosition();
+		local sc = (win.GetEffectiveScale and win:GetEffectiveScale()) or 1;
+		return (x or 0) / sc, (y or 0) / sc;
+	end
+	local function Stop(save)
+		local d = g.sizing;
+		g.sizing = nil;
+		g:SetScript("OnUpdate", nil);
+		if d then
+			O.Resize(d.w or O.size[1], d.h or O.size[2], save);
+			local _, db = LW.Settings();
+			if db and save then
+				local point, _, rel, x, y = win:GetPoint(1);
+				db.optionsPos = { point, rel, x, y };
+			end
+		end
+	end
+	g.Stop = Stop;
+	g:SetScript("OnMouseDown", function(_, button)
+		if button == "RightButton" then
+			return;
+		end
+		local l, t = win:GetLeft(), win:GetTop();
+		if l and t then
+			win:ClearAllPoints();
+			win:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", l, t);
+		end
+		local x, y = Cursor();
+		g.sizing = { x = x, y = y, w0 = O.size[1] or W, h0 = O.size[2] or H, acc = 1 };
+		g:SetScript("OnUpdate", function(_, elapsed)
+			local d = g.sizing;
+			if not d then
+				return;
+			end
+			local cx, cy = Cursor();
+			d.w = max(O.MIN_SIZE[1], min(O.MAX_SIZE[1], d.w0 + (cx - d.x)));
+			d.h = max(O.MIN_SIZE[2], min(O.MAX_SIZE[2], d.h0 + (d.y - cy)));
+			-- the window itself every frame; its pages laid out again twenty times a second
+			d.acc = d.acc + (elapsed or 0);
+			if d.acc >= 0.05 then
+				d.acc = 0;
+				O.Resize(d.w, d.h);
+			elseif win:GetWidth() ~= floor(d.w + 0.5) or win:GetHeight() ~= floor(d.h + 0.5) then
+				win:SetWidth(floor(d.w + 0.5));
+				win:SetHeight(floor(d.h + 0.5));
+			end
+		end);
+	end);
+	g:SetScript("OnMouseUp", function(_, button)
+		if g.sizing then
+			Stop(true);
+		elseif button == "RightButton" then
+			O.Resize(W, H, true);
+		end
+	end);
+	g:SetScript("OnHide", function()
+		if g.sizing then
+			Stop(true);
+		end
+	end);
+	g:SetScript("OnEnter", function()
+		GameTooltip:SetOwner(g, "ANCHOR_RIGHT");
+		GameTooltip:AddLine("Resize", 1, 1, 1);
+		GameTooltip:AddLine("Drag to resize the window. Right-click for its first size.", 0.78, 0.79, 0.85, true);
+		GameTooltip:Show();
+	end);
+	g:SetScript("OnLeave", function() GameTooltip:Hide(); end);
+end
+
 local function Build()
 	win = CreateFrame("Frame", "LairWatchSettings", UIParent);
 	O.window = win;
-	win:SetWidth(W);
-	win:SetHeight(H);
-	win:SetFrameStrata("DIALOG");
+	do
+		local _, db0 = LW.Settings();
+		local sz = db0 and type(db0.optionsSize) == "table" and db0.optionsSize;
+		if sz and tonumber(sz[1]) and tonumber(sz[2]) then
+			O.size = { max(O.MIN_SIZE[1], min(O.MAX_SIZE[1], tonumber(sz[1]))), max(O.MIN_SIZE[2], min(O.MAX_SIZE[2], tonumber(sz[2]))) };
+		end
+	end
+	win:SetWidth(O.size[1]);
+	win:SetHeight(O.size[2]);
+	-- (1.36.03: over the game's own menu, which is DIALOG too and came up over it now and then)
+	win:SetFrameStrata("FULLSCREEN");
 	win:SetBackdrop(FLAT);
 	win:SetBackdropColor(0.043, 0.045, 0.058, 0.97);
 	win:SetBackdropBorderColor(0.2, 0.21, 0.27, 1);
@@ -4416,6 +5603,7 @@ local function Build()
 		pcall(AZS_SetOnTopOfScreens, "LairWatchSettings", true);
 	end
 	BuildHeader();
+	BuildGrip();
 	BuildNav();
 	BuildList();
 	BuildPanel();
@@ -4432,6 +5620,9 @@ local function Build()
 	BuildIcons();
 	if LW.video then
 		BuildVideo();
+	end
+	if LW.spots then
+		BuildSpots();
 	end
 	-- the texts that change on their own, four times a second
 	local acc = 0;
@@ -4461,6 +5652,7 @@ function O.Live()
 		or (page == "herobar" and ui.herobar and ui.herobar.live)
 		or (page == "meter" and ui.meter.live) or (page == "sounds" and ui.sounds.live)
 		or (page == "icons" and ui.icons.live) or (page == "video" and ui.video and ui.video.live)
+		or (page == "speedrun" and ui.speedrun and ui.speedrun.live)
 		or (selected and ui.panel.live) or {};
 	for i = 1, getn(live) do
 		live[i]();
@@ -4477,10 +5669,11 @@ local HEADINGS = {
 	arena = { ICONS.arena, "Arena", "The goblin and teleport portals, the treasury goblins, rift orbs, chests, and the out-of-reach countdown." },
 	bosses = { ICONS.bosses, "Bosses", "Marks for one boss's mechanics, like the Lich King's Frostfall." },
 	herobar = { ICONS.herobar, "Hero bar", "Your health, shields, mana, level and icons as a bar of your own; the game's frames it can hide." },
-	meter = { ICONS.meter, "Damage meter", "The damage log, the meter window and the splits window." },
+	meter = { ICONS.meter, "Damage meter", "The damage log and the meter window (the splits window: on the Speedrun page)." },
 	sounds = { ICONS.sounds, "Sounds", "A sound of your own for any skill, every class's, played as it goes off." },
 	icons = { ICONS.icons, "GhettoAuras", "Icons on the screen for your skills' and racials' cooldowns and durations." },
 	video = { ICONS.video, "Video per map", "The game's video settings, such as time of day and brightness, set for one map." },
+	speedrun = { ICONS.speedrun, "Speedrun", "The splits window, and map spots: where the horde funnels or bunches up, marked, drawn and shared." },
 };
 
 HEADINGS_REF = HEADINGS;

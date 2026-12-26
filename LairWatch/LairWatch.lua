@@ -29,7 +29,7 @@ local sqrt, sin, cos, atan2, abs, min, max, floor, ceil = math.sqrt, math.sin, m
 	math.min, math.max, math.floor, math.ceil;
 local PI = math.pi;
 
-LW.VERSION = "1.30";
+LW.VERSION = "1.31";
 
 -- How far a new guardian's spot must be from the hero and from every lair held (tick_lairs' 50.0).
 local SPACING = 50;
@@ -209,6 +209,27 @@ local DEFAULTS = {
 	chestBossArrow = false,  -- to the nearest boss chest
 	chestCursedArrow = false, -- to the cursed chest, over its timer
 	chestRingYd = 2.5,       -- the rings' radius
+	-- map spots (Spots.lua, 1.36): where they're shown and how
+	spots = true,            -- shown at all
+	spotsNames = true,       -- each one's name over it
+	spotsIcons = true,       -- its icon over it
+	spotsRings = true,       -- a ring on the ground round it
+	spotsBeams = false,      -- a beam of light up from it
+	spotsDist = true,        -- how far it is, by its name
+	spotsArrow = false,      -- an arrow at the screen's edge to each one off the screen
+	spotsMinimap = true,     -- a pin on the minimap for each
+	spotsPinEdge = false,    -- pins past the minimap's edge kept at its edge
+	spotsAltClick = true,    -- an Alt-click on the minimap marks a spot there
+	spotsView = 150,         -- drawn for spots this near
+	spotsRingYd = 3,         -- the rings' radius (a spot can have its own)
+	spotsFill = 0.18,        -- the rings' fill
+	spotsIconSize = 26,
+	spotsNameSize = 14,
+	spotsIconUp = 3,         -- yards over the ground the icon stands
+	spotsBeamWidth = 2,      -- yards
+	spotsPinSize = 12,
+	spotsAlpha = 1,
+	spotsIcon = "skull",     -- a new spot's icon
 	chestRingFill = 0.25,    -- their fill (the cursed one's drains; 0: no fill)
 	chestRingText = true,    -- the cursed chest's time over its ring
 	chestCachePrice = false, -- a cache's price over its ring (the box shows it already)
@@ -302,6 +323,7 @@ local COLOR_DEFAULTS = {
 	chestCursed = { 0.75, 0.45, 1 },   -- the cursed chest
 	chestSoon = { 1, 0.35, 0.2 },      -- its last seconds (and a cache's price you can't pay)
 	cursorTint = { 1, 1, 1 },          -- the outline drawn under the cursor (white: its own colours)
+	spot = { 1, 0.3, 0.25 },           -- a map spot with no colour of its own (Spots.lua)
 };
 local COLOR = {};
 for k, v in pairs(COLOR_DEFAULTS) do
@@ -330,6 +352,78 @@ local function Print(msg)
 	DEFAULT_CHAT_FRAME:AddMessage("|cffffa833LairWatch|r: " .. msg);
 end
 LW.Print = Print;
+
+-- Experience gained in a run (1.36), for the experience bar's rates and the run log: the game gives
+-- only the experience toward the next level (AZS_RUN.xp of .xpn) and the level, so a level up adds
+-- what was still needed for it, then the new level's own. Fed with the run clock (pauses left out).
+-- T.total: gained so far; T:Rate(now, over): a minute's worth, over the whole run ("run") or the last
+-- `over` seconds; nil before there's enough to tell.
+function LW.XPTracker()
+	local T = { total = 0, samples = {} };
+	function T:Reset(key)
+		self.key, self.total, self.samples = key, 0, {};
+		self.xp, self.need, self.lvl, self.t0, self.last = nil, nil, nil, nil, nil;
+	end
+	function T:Feed(xp, need, lvl, now, key)
+		xp, need, lvl, now = tonumber(xp), tonumber(need), tonumber(lvl), tonumber(now);
+		if not (xp and need and need > 0 and now) then
+			return self.total;
+		end
+		-- a new run: by its key, the run clock going back, or the level going down
+		if key ~= self.key or (self.last and now < self.last - 1) or (self.lvl and lvl and lvl < self.lvl) then
+			self:Reset(key);
+		end
+		if self.xp then
+			local gain;
+			if lvl and self.lvl and lvl > self.lvl then
+				gain = max(0, self.need - self.xp) + xp;
+			else
+				gain = max(0, xp - self.xp);
+			end
+			self.total = self.total + gain;
+		else
+			self.t0 = now;
+		end
+		self.xp, self.need, self.lvl, self.last = xp, need, lvl or self.lvl, now;
+		-- a sample a second at most, the last 5 minutes
+		local sm = self.samples;
+		local top = sm[#sm];
+		if not top or now - top[1] >= 1 then
+			table.insert(sm, { now, self.total });
+			while #sm > 1 and now - sm[1][1] > 300 do
+				table.remove(sm, 1);
+			end
+		elseif top then
+			top[2] = self.total;
+		end
+		return self.total;
+	end
+	function T:Rate(now, over)
+		now = tonumber(now) or self.last;
+		if not (now and self.t0) then
+			return nil;
+		end
+		if over == "run" or not tonumber(over) then
+			local span = now - self.t0;
+			if span < 3 then
+				return nil;
+			end
+			return self.total / span * 60;
+		end
+		local sm, from = self.samples, nil;
+		for i = 1, #sm do
+			if now - sm[i][1] <= tonumber(over) then
+				from = sm[i];
+				break;
+			end
+		end
+		if not from or now - from[1] < 3 then
+			return nil;
+		end
+		return (self.total - from[2]) / (now - from[1]) * 60;
+	end
+	return T;
+end
 -- The saved settings and their table (nil before ADDON_LOADED).
 function LW.Settings()
 	return CFG, DB;
@@ -1643,6 +1737,10 @@ local function DrawFrame()
 	if LW.frostfall then
 		LW.frostfall.Frame();
 	end
+	-- your map spots (Spots.lua)
+	if LW.spots then
+		LW.spots.Frame();
+	end
 	D.Finish();
 end
 LW.DrawFrame = DrawFrame;
@@ -2058,8 +2156,10 @@ local function Help()
 	Print("  again — restart the run (ends it as a loss and starts it over); a key for it is in Key Bindings > Lair Watch");
 	Print("  edit — edit mode: a grid, and a box over each frame to move it, resize the windows from their corner; Done or Esc leaves it");
 	Print("  pull — the out-of-reach countdown: the time it uses, and how long your pulls took");
-	Print(string.format("  bar [lock | unlock | test | reset | shield] — the hero bar %s; what — the frame under the mouse, and what the hero bar hides",
+	Print(string.format("  bar [lock | unlock | test | reset | shield | xp [detach | attach | lock | unlock]] — the hero bar %s; what — the frame under the mouse, and what the hero bar hides",
 		OnOff(LW.heroBar and LW.heroBar.S() and LW.heroBar.S().on)));
+	Print(string.format("  spot [add [name] | remove | list | maps | on | off] — map spots: mark where you stand, remove the nearest, list them; spot alone opens its page (%d marked)",
+		LW.spots and LW.spots.Count() or 0));
 	Print(string.format("  target [lock | unlock | test | reset] — the target bar %s",
 		OnOff(LW.targetBar and LW.targetBar.S() and LW.targetBar.S().on)));
 	Print("  frostfall [list | <number>] — the Lich King's last Frostfall in full: the banner, the game's telegraph lines, blasts and casts, and where it was marked, with their times");
@@ -2304,6 +2404,13 @@ SlashCmdList["LAIRWATCH"] = function(msg)
 	elseif cmd == "edit" then
 		if LW.edit then
 			LW.edit.Slash(arg, Print);
+		end
+	elseif cmd == "spot" then
+		if LW.spots then
+			-- (a spot's name as typed: its own case)
+			local _, raw = string.match(msg or "", "^%s*(%S*)%s*(.-)%s*$");
+			local sub = string.match(raw or "", "^(%S*)") or "";
+			LW.spots.Slash(string.lower(sub) .. string.sub(raw or "", string.len(sub) + 1), Print);
 		end
 	elseif cmd == "bar" then
 		if LW.heroBar then
