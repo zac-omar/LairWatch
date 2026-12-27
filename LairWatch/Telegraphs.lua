@@ -28,7 +28,8 @@ local getn = table.getn;
 local DATA = LW.TELE_DATA or { defs = {} };
 TL.defs = DATA.defs or {};
 -- Range rings (not the game's effects): a plain ring round you, any size you like, to judge your
--- reach by. Each class's melee ring, one ring for every class, then one for each class: on a class's
+-- reach by. 1.37: each spell with a range of its own has one too (TeleData's "r:" rings, the
+-- game's range in yards), shown while the spell is in your spells (a set's, while you wear it). Each class's melee ring, one ring for every class, then one for each class: on a class's
 -- page its melee ring, the every-class ring and its own ring, first; all off by default.
 TL.RANGE_CLASSES = { "WARRIOR", "PALADIN", "HUNTER", "ROGUE", "PRIEST", "DEATHKNIGHT", "SHAMAN", "MAGE",
 	"WARLOCK", "MONK", "DRUID", "DEMONHUNTER" };
@@ -50,8 +51,9 @@ do
 		table.insert(list, { id = "range_" .. string.lower(c), class = c, group = "Range", name = "Range ring",
 			shape = "circle", size = 30, range = true, text = "A plain ring round you at the radius you set, while you play this class." });
 	end
+	-- (first: the spells' own range rings from the game's data come after them, 1.37)
 	for i = 1, getn(list) do
-		table.insert(TL.defs, list[i]);
+		table.insert(TL.defs, i, list[i]);
 	end
 end
 TL.byId = {};
@@ -142,7 +144,7 @@ local function Defaults(def)
 	if def.range then
 		-- a range ring: off, always shown while on, a thin line in its class's colour (white for all,
 		-- gold for the melee ring)
-		local c = CLASS_RGB[def.class or ""] or { 1, 1, 1 };
+		local c = def.school and SCHOOL_RGB[def.school] or CLASS_RGB[def.class or ""] or { 1, 1, 1 };
 		d.enabled, d.mode, d.pulseOn, d.length = false, "cooldown", false, def.size or 30;
 		if def.melee then
 			c = { 1, 0.82, 0 };
@@ -594,7 +596,9 @@ local function Refresh(now)
 		local def = TL.defs[i];
 		local yes;
 		if def.range then
-			if def.anyClass or def.class == HeroClass() then
+			-- a spell's range ring: while it's in your spells (a set's: while you wear it)
+			if (def.anyClass or def.class == HeroClass()) and (not def.spell or sp[def.spell] ~= nil)
+				and (not def.own or Owns(def.own)) then
 				table.insert(ranges, def);
 			end
 		elseif def.own then

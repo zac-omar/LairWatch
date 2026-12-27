@@ -29,7 +29,7 @@ local sqrt, sin, cos, atan2, abs, min, max, floor, ceil = math.sqrt, math.sin, m
 	math.min, math.max, math.floor, math.ceil;
 local PI = math.pi;
 
-LW.VERSION = "1.31.01";
+LW.VERSION = "1.32";
 
 -- How far a new guardian's spot must be from the hero and from every lair held (tick_lairs' 50.0).
 local SPACING = 50;
@@ -2156,6 +2156,7 @@ local function Help()
 	Print("  again — restart the run (ends it as a loss and starts it over); a key for it is in Key Bindings > Lair Watch");
 	Print("  edit — edit mode: a grid, and a box over each frame to move it, resize the windows from their corner; Done or Esc leaves it");
 	Print("  pull — the out-of-reach countdown: the time it uses, and how long your pulls took");
+	Print("  portal — the goblin portal: where it is, its height and how it was found, and what stands on it");
 	Print(string.format("  bar [lock | unlock | test | reset | shield | xp [detach | attach | lock | unlock]] — the hero bar %s; what — the frame under the mouse, and what the hero bar hides",
 		OnOff(LW.heroBar and LW.heroBar.S() and LW.heroBar.S().on)));
 	Print(string.format("  spot [add [name] | remove | list | maps | on | off] — map spots: mark where you stand, remove the nearest, list them; spot alone opens its page (%d marked)",
@@ -2442,6 +2443,10 @@ SlashCmdList["LAIRWATCH"] = function(msg)
 	elseif cmd == "orbs" or cmd == "orb" then
 		if LW.orbs then
 			LW.orbs.Status(Print);
+		end
+	elseif cmd == "portal" then
+		if LW.portals and LW.portals.Status then
+			LW.portals.Status(Print);
 		end
 	elseif cmd == "goblins" or cmd == "goblin" then
 		if LW.goblins then

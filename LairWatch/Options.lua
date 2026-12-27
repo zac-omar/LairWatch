@@ -1327,10 +1327,20 @@ end
 local function Readiness(def)
 	local myClass = HeroClass();
 	if def.range then
-		if def.anyClass or def.class == myClass then
-			return true;
+		if not (def.anyClass or def.class == myClass) then
+			return false, string.format("You're playing %s.", myClass and CLASS_NAMES[myClass] or "another class");
 		end
-		return false, string.format("You're playing %s.", myClass and CLASS_NAMES[myClass] or "another class");
+		-- a spell's range ring (1.37): only while the spell is in your spells, or you wear the set
+		if def.spell or def.own then
+			local t = TL();
+			for i = 1, getn(t and t.ranges or {}) do
+				if t.ranges[i] == def then
+					return true;
+				end
+			end
+			return false, def.own and "Your hero needs the set's pieces on." or "Not in your spells this run.";
+		end
+		return true;
 	end
 	if def.class ~= myClass then
 		return false, string.format("You're playing %s.", myClass and CLASS_NAMES[myClass] or "another class");
@@ -1802,6 +1812,12 @@ local function StatusLines()
 	local myClass = HeroClass();
 	if d.range then
 		local R = t.SizeOf(d, t.Settings(d));
+		if d.spell or d.own then
+			local ready, why = Readiness(d);
+			return string.format(R == d.size and "Radius: %g yd (its range in the game; yours to change)"
+				or "Radius: %g yd (yours; the game's is %g yd)", R, d.size or 0),
+				ready and (d.own and "You wear the set" or "In your spells") or why, false;
+		end
 		return string.format(d.melee and R == d.size and "Radius: %g yd (the game's melee reach; yours to change)"
 			or "Radius: %g yd (yours to set, no limit)", R),
 			d.anyClass and "Round you whatever class you play" or (d.class == myClass and "Round you while you play this class"
@@ -1861,6 +1877,25 @@ local function Reach(scope)
 	return out;
 end
 O.Reach = Reach;
+
+-- Turns every spell's range ring for one class on or off (marked as set by hand, like the On button).
+function O.SpellRanges(class, on)
+	local t = TL();
+	local n = 0;
+	for i = 1, getn(t.defs) do
+		local d = t.defs[i];
+		if d.range and (d.spell or d.own) and d.class == class then
+			local s = t.Settings(d);
+			s.enabled = on and true or false;
+			s.hand = s.hand or {};
+			s.hand.enabled = true;
+			n = n + 1;
+		end
+	end
+	ui.said, ui.saidAt = string.format("%d range rings %s", n, on and "on" or "off"), GetTime();
+	Refresh();
+	return n;
+end
 
 local function BulkDB()
 	local sv = TeleSaved();
@@ -1976,6 +2011,10 @@ local function SettingRows(panel)
 	-- a range ring's radius: no upper limit (type any number)
 	Stepper(panel, "Radius", function(d) return d.range; end, Get("length"), Put("length"), 1, 0.5, 1e9,
 		function(v) return string.format(v >= 100000 and "%.0f yd" or "%g yd", v); end, "radius");
+	-- every spell's range ring on this class's page at once (1.37): they're off until you turn them on
+	Actions(panel, "Every spell's range ring", function(d) return d.range and (d.spell or d.own) ~= nil; end,
+		{ { "All on", function() O.SpellRanges(selected.class, true); end },
+		  { "All off", function() O.SpellRanges(selected.class, false); end } });
 	Stepper(panel, "Cone width", function(d) return d.shape == "cone"; end, Get("angle"), Put("angle"), 5, 20, 180,
 		function(v) return string.format("%d degrees", v); end, "angle");
 

@@ -350,10 +350,11 @@ local function NearZ(x, y)
 end
 PR.NearZ = NearZ;
 
--- The ground's own heights round the arena (Heights.lua, from the base game's map files): every
--- walkable surface on a 2 yd grid, terrain and building floors. Only for this map (AZS_ZONE.map), and
--- only rows that are asked for are unpacked (a few kept per arena).
-local hDig, hRows = nil, {};
+-- The ground's own heights round the arena (Heights.lua v 2, 1.38, from Blizzard's own map files):
+-- the game's own terrain points for each map chunk, so the ground between them comes out exactly as
+-- the game works it out, and every other walkable surface (buildings, bridges, rocks) on a 1 yd
+-- grid. Only for this map (AZS_ZONE.map); only the chunks and rows asked for are unpacked, a few kept.
+local hDig;
 local function HDigits()
 	if not hDig then
 		hDig = {};
@@ -364,67 +365,168 @@ local function HDigits()
 	end
 	return hDig;
 end
-local function HRow(g, i)
-	local memo = hRows[g];
-	if not memo then
-		memo = { n = 0 };
-		hRows[g] = memo;
+local function Memo(g, which)
+	local m = g[which];
+	if not m or m.n >= 48 then
+		m = { n = 0 };
+		g[which] = m;
 	end
-	if memo[i] then
-		return memo[i];
-	end
-	local s, dig, B = g.rows and g.rows[i + 1], HDigits(), string.len(LW.HEIGHTS.digits);
-	local cells, p, w, base = {}, 1, g.w or 2, g.base or 0;
-	for c = 1, g.ny do
-		local hs = {};
-		local k = s and dig[string.byte(s, p)] or 0;
-		p = p + 1;
-		for t = 1, k do
-			local v = 0;
-			for q = 1, w do
-				v = v * B + (dig[string.byte(s, p)] or 0);
-				p = p + 1;
-			end
-			hs[t] = (v + base) / 10;
-		end
-		cells[c] = hs;
-	end
-	if memo.n >= 6 then
-		memo = { n = 0 };
-		hRows[g] = memo;
-	end
-	memo[i], memo.n = cells, memo.n + 1;
-	return cells;
+	return m;
 end
--- Every surface at x, y (lowest first), or nil off the grids. On open ground (one surface at each of
--- the four grid points round it, within 3 yd of each other) the height between them; else the nearest
--- grid point's.
-local function MapSurfaces(x, y)
-	local H, zn = LW.HEIGHTS, AZS_ZONE;
-	local map = type(zn) == "table" and tonumber(zn.map);
-	if not (H and map and x and y) then
+-- A chunk's 145 heights (yd), or nil.
+local function Chunk(g, key)
+	local m = g._t;
+	if m and m[key] then
+		return m[key];
+	end
+	local s = g.t and g.t[key];
+	if not s then
 		return nil;
 	end
-	local st = H.step or 2;
-	for _, g in ipairs(H.list or {}) do
-		if g.map == map then
-			local fi, fj = (x - g.x0) / st, (y - g.y0) / st;
-			if fi >= 0 and fj >= 0 and fi <= g.nx - 1 and fj <= g.ny - 1 then
-				local i0, j0 = floor(fi), floor(fj);
-				local i1, j1 = min(i0 + 1, g.nx - 1), min(j0 + 1, g.ny - 1);
-				local r0, r1 = HRow(g, i0), HRow(g, i1);
-				local a, b, c, d = r0[j0 + 1], r0[j1 + 1], r1[j0 + 1], r1[j1 + 1];
-				if table.getn(a) == 1 and table.getn(b) == 1 and table.getn(c) == 1 and table.getn(d) == 1
-					and max(a[1], b[1], c[1], d[1]) - min(a[1], b[1], c[1], d[1]) <= 3 then
-					local u, v = fi - i0, fj - j0;
-					return { (a[1] * (1 - v) + b[1] * v) * (1 - u) + (c[1] * (1 - v) + d[1] * v) * u };
+	local dig, B, w, base = HDigits(), string.len(LW.HEIGHTS.digits), g.tw or 2, g.tb or 0;
+	local hs, p = {}, 1;
+	for k = 1, 145 do
+		local v = 0;
+		for _ = 1, w do
+			v = v * B + (dig[string.byte(s, p)] or 0);
+			p = p + 1;
+		end
+		hs[k] = (v + base) / 10;
+	end
+	m = Memo(g, "_t");
+	m[key], m.n = hs, m.n + 1;
+	return hs;
+end
+-- The height at (a, b) on the plane through three points (a, b, z).
+local function Bary(a1, b1, z1, a2, b2, z2, a3, b3, z3, a, b)
+	local det = (b2 - b3) * (a1 - a3) + (a3 - a2) * (b1 - b3);
+	local l1 = ((b2 - b3) * (a - a3) + (a3 - a2) * (b - b3)) / det;
+	local l2 = ((b3 - b1) * (a - a3) + (a1 - a3) * (b - b3)) / det;
+	return l1 * z1 + l2 * z2 + (1 - l1 - l2) * z3;
+end
+-- The terrain's height at (x, y), as the game makes it (four triangles round each cell's middle
+-- point), or nil (no chunk there, or a hole).
+local function TerrainAt(g, x, y)
+	local H = LW.HEIGHTS;
+	local O, CH = H.origin, H.chunk;
+	local kx, ky = floor((O - x) / CH), floor((O - y) / CH);
+	local key = kx * 4096 + ky;
+	local h = Chunk(g, key);
+	if not h then
+		return nil;
+	end
+	local u, v = (O - kx * CH - x) / (CH / 8), (O - ky * CH - y) / (CH / 8);
+	local r, c = min(7, floor(u)), min(7, floor(v));
+	local holes = g.th and g.th[key];
+	if holes and floor(holes / 2 ^ (floor(r / 2) * 4 + floor(c / 2))) % 2 == 1 then
+		return nil;
+	end
+	local fr, fc = u - r, v - c;
+	local TL, TR = h[r * 17 + c + 1], h[r * 17 + c + 2];
+	local BL, BR = h[(r + 1) * 17 + c + 1], h[(r + 1) * 17 + c + 2];
+	local M = h[r * 17 + 9 + c + 1];
+	local dy, dx = fr - 0.5, fc - 0.5;
+	if abs(dy) >= abs(dx) then
+		if dy < 0 then
+			return Bary(0, 0, TL, 0, 1, TR, 0.5, 0.5, M, fr, fc);
+		end
+		return Bary(1, 0, BL, 1, 1, BR, 0.5, 0.5, M, fr, fc);
+	elseif dx < 0 then
+		return Bary(0, 0, TL, 1, 0, BL, 0.5, 0.5, M, fr, fc);
+	end
+	return Bary(0, 1, TR, 1, 1, BR, 0.5, 0.5, M, fr, fc);
+end
+-- The other surfaces at grid point (i, j): a list of heights, or nil.
+local function FloorsAt(g, i, j)
+	if i < 0 or j < 0 or i >= (g.nx or 0) or j >= (g.ny or 0) then
+		return nil;
+	end
+	local m = g._f;
+	local row = m and m[i];
+	if not row then
+		local s = g.f and g.f[i + 1] or "";
+		local dig, B, w, base = HDigits(), string.len(LW.HEIGHTS.digits), g.fw or 2, g.fb or 0;
+		row = {};
+		local p, jj, n = 1, 0, string.len(s);
+		while p <= n do
+			local k = dig[string.byte(s, p)] or 0;
+			p = p + 1;
+			if k == 0 then
+				jj = jj + (dig[string.byte(s, p)] or 1);
+				p = p + 1;
+			else
+				local hs = {};
+				for t = 1, k do
+					local v = 0;
+					for _ = 1, w do
+						v = v * B + (dig[string.byte(s, p)] or 0);
+						p = p + 1;
+					end
+					hs[t] = (v + base) / 10;
 				end
-				local ni, nj = floor(fi + 0.5), floor(fj + 0.5);
-				return HRow(g, ni)[nj + 1];
+				row[jj] = hs;
+				jj = jj + 1;
+			end
+		end
+		m = Memo(g, "_f");
+		m[i], m.n = row, m.n + 1;
+	end
+	return row[j];
+end
+-- This map's arena grid holding (x, y), or nil.
+local function GridAt(x, y)
+	local H, zn = LW.HEIGHTS, AZS_ZONE;
+	local map = type(zn) == "table" and tonumber(zn.map);
+	if not (H and H.v == 2 and map and x and y) then
+		return nil;
+	end
+	-- (boxes of one map's arenas can overlap, as Torghast's floors do: the one whose middle is nearest)
+	local best, bestD;
+	for _, g in ipairs(H.list or {}) do
+		if g.map == map and x >= g.x0 and x <= g.x1 and y >= g.y0 and y <= g.y1 then
+			local dx, dy = x - (g.x0 + g.x1) / 2, y - (g.y0 + g.y1) / 2;
+			local d = dx * dx + dy * dy;
+			if not bestD or d < bestD then
+				best, bestD = g, d;
 			end
 		end
 	end
-	return nil;
+	return best;
+end
+-- Every surface at one grid point (i, j) of g: its floors and the terrain there.
+local function PointSurfaces(g, i, j)
+	local out = {};
+	local t = TerrainAt(g, g.fx0 + i, g.fy0 + j);
+	if t then
+		table.insert(out, t);
+	end
+	for _, h in ipairs(FloorsAt(g, i, j) or {}) do
+		table.insert(out, h);
+	end
+	return out;
+end
+-- Every surface at x, y (lowest first), or nil off the grids: the terrain there, exact, and the other
+-- surfaces at the nearest 1 yd point.
+local function MapSurfaces(x, y)
+	local g = GridAt(x, y);
+	if not g then
+		return nil;
+	end
+	local out = {};
+	local t = TerrainAt(g, x, y);
+	if t then
+		table.insert(out, t);
+	end
+	for _, h in ipairs(FloorsAt(g, floor(x - g.fx0 + 0.5), floor(y - g.fy0 + 0.5)) or {}) do
+		if not t or abs(h - t) >= 0.1 then
+			table.insert(out, h);
+		end
+	end
+	if not out[1] then
+		return nil;
+	end
+	table.sort(out);
+	return out;
 end
 PR.MapSurfaces = MapSurfaces;
 -- The surface at x, y nearest a height (the creatures' round it, else yours), or nil. A map
@@ -451,45 +553,295 @@ local function MapZ(x, y, near, you)
 	return best;
 end
 PR.MapZ = MapZ;
--- A portal's height on the ground. The game tells only its place on the map, so its height is, best
--- first: the ground under you while you stand within 3 yd of it (LW.GroundZ: kept through a jump),
--- kept from then on; else the map's own surface there (MapZ, nearest the creatures' height or yours,
--- and not one far from the creatures'); else the ground the creatures round it stand on (looked at
--- twice a second; a small wobble leaves it, a bigger change moves it halfway); else, until a creature
--- is near it, the ground under you when it was first seen. `rec.z` keeps it, `rec.zFrom` says which.
-local function Height(rec, x, y)
-	local h = LW.state and LW.state.hero;
-	local g = h and (h.gz or h.z);
-	if x and y then
-		local dx, dy = h and (h.x or x) - x or 99, h and (h.y or y) - y or 99;
-		local grounded = not LW.Grounded or LW.Grounded();
-		if g and grounded and dx * dx + dy * dy < 9 then
-			rec.z, rec.zFrom = g, "stood";
-		elseif rec.zFrom ~= "stood" then
-			local now = GetTime();
-			if not rec.nearAt or now - rec.nearAt >= 0.5 or now < rec.nearAt then
-				rec.nearAt = now;
-				local z = NearZ(x, y);
-				local mz = MapZ(x, y, z, g);
-				if mz then
-					rec.z, rec.zFrom = mz, "map";
-				elseif z then
-					if rec.zFrom ~= "near" or not rec.z then
-						rec.z = z;
-					elseif math.abs(z - rec.z) > 1 then
-						rec.z = rec.z + (z - rec.z) / 2;
-					end
-					rec.zFrom = "near";
+-- A portal's height on the ground (1.37.01: settled, never back and forth). The game tells only its
+-- place on the map, so its height comes from what stands there, best first:
+--   4 "on":   feet seen right on it: yours (on the ground) or a creature's within ON_YD of its centre
+--             (the portal's own object, if the client lists one, counts the same way);
+--   3 "map":  the map's own ground there (Heights.lua), the floor nearest the best height known;
+--   2 "near": the ground the creatures round it stand on (a slope fitted through them where it can);
+--   1 "you":  the ground under you when it was first seen.
+-- It takes the best there is at first sight, then changes only for a better kind ("you" gives way to
+-- "near", anything to "on"), never for the same kind or a worse one, so creatures walking past can't
+-- move it. "on" itself is refined only by feet seen nearer its centre (each change half as far
+-- out as the last), so it settles in a step or two. Its place is kept too (the first one known): a
+-- place that wavers by a fraction of a yard can't pick another grid point. `rec.z` keeps the height,
+-- `rec.zFrom` its kind, `rec.zRank` its rank.
+PR.ON_YD = 1.5;
+local RANK = { you = 1, near = 2, map = 3, on = 4 };
+PR.RANK = RANK;
+
+-- The creatures round (x, y) within NEAR_YD: their median height, how many, and a plane fitted
+-- through them evaluated at (x, y) (nil unless 4 or more spread round it agree within 3 yd).
+local function NearFit(x, y)
+	local units = type(AZS_WorldUnits) == "function" and AZS_WorldUnits(0);
+	if type(units) ~= "table" then
+		return nil;
+	end
+	local pts = {};
+	for i = 1, table.getn(units) do
+		local u = units[i];
+		if type(u) == "table" and not u.player then
+			local ux, uy, uz = tonumber(u.x), tonumber(u.y), tonumber(u.z);
+			if ux and uy and uz then
+				local dx, dy = ux - x, uy - y;
+				if dx * dx + dy * dy < NEAR_YD * NEAR_YD then
+					table.insert(pts, { dx, dy, uz });
 				end
 			end
-			if not rec.z and g then
-				rec.z, rec.zFrom = g, "you";
+		end
+	end
+	local med, n = NearZ(x, y);
+	if table.getn(pts) < 4 then
+		return med, n, nil;
+	end
+	-- least squares z = a + b*dx + c*dy, twice: the second time without points 3 yd off the first
+	local function Fit(list)
+		local n0, sx, sy, sz, sxx, syy, sxy, sxz, syz = 0, 0, 0, 0, 0, 0, 0, 0, 0;
+		for _, q in ipairs(list) do
+			local a, b, c = q[1], q[2], q[3];
+			n0, sx, sy, sz = n0 + 1, sx + a, sy + b, sz + c;
+			sxx, syy, sxy, sxz, syz = sxx + a * a, syy + b * b, sxy + a * b, sxz + a * c, syz + b * c;
+		end
+		if n0 < 4 then
+			return nil;
+		end
+		-- normal equations, solved by Cramer's rule
+		local m11, m12, m13, m22, m23, m33 = n0, sx, sy, sxx, sxy, syy;
+		local det = m11 * (m22 * m33 - m23 * m23) - m12 * (m12 * m33 - m23 * m13) + m13 * (m12 * m23 - m22 * m13);
+		if abs(det) < 1e-3 * n0 * n0 * n0 then
+			return nil; -- all in a line: no slope to tell
+		end
+		local a = (sz * (m22 * m33 - m23 * m23) - m12 * (sxz * m33 - m23 * syz) + m13 * (sxz * m23 - m22 * syz)) / det;
+		local b = (m11 * (sxz * m33 - syz * m23) - sz * (m12 * m33 - m23 * m13) + m13 * (m12 * syz - sxz * m13)) / det;
+		local c = (m11 * (m22 * syz - m23 * sxz) - m12 * (m12 * syz - sxz * m13) + sz * (m12 * m23 - m22 * m13)) / det;
+		return a, b, c;
+	end
+	-- the slope most of them stand on: of the planes through any three (the 12 nearest), the one with
+	-- the most within 1 yd of it, then fitted through those (a ledge, a flyer, one on a step left out)
+	table.sort(pts, function(p, q) return p[1] * p[1] + p[2] * p[2] < q[1] * q[1] + q[2] * q[2]; end);
+	while table.getn(pts) > 12 do
+		table.remove(pts);
+	end
+	local np = table.getn(pts);
+	local bestIn, bestErr;
+	for i = 1, np - 2 do
+		for j = i + 1, np - 1 do
+			for k = j + 1, np do
+				local p1, p2, p3 = pts[i], pts[j], pts[k];
+				local ux, uy, uz = p2[1] - p1[1], p2[2] - p1[2], p2[3] - p1[3];
+				local vx, vy, vz = p3[1] - p1[1], p3[2] - p1[2], p3[3] - p1[3];
+				local nz = ux * vy - uy * vx;
+				if abs(nz) > 2 then -- not three in a line (twice their triangle's area, in square yards)
+					local nx, ny = uy * vz - uz * vy, uz * vx - ux * vz;
+					local b, c = -nx / nz, -ny / nz;
+					if b * b + c * c <= 1 then
+						local a = p1[3] - b * p1[1] - c * p1[2];
+						local list, err = {}, 0;
+						for m = 1, np do
+							local r = abs(a + b * pts[m][1] + c * pts[m][2] - pts[m][3]);
+							if r <= 1 then
+								table.insert(list, pts[m]);
+								err = err + r;
+							end
+						end
+						local cnt = table.getn(list);
+						if not bestIn or cnt > table.getn(bestIn) or (cnt == table.getn(bestIn) and err < bestErr) then
+							bestIn, bestErr = list, err;
+						end
+					end
+				end
 			end
 		end
+	end
+	if bestIn and table.getn(bestIn) >= 4 and table.getn(bestIn) * 2 > np then
+		local a, b, c = Fit(bestIn);
+		if a and b * b + c * c <= 1 then
+			return med, n, a;
+		end
+	end
+	return med, n, nil;
+end
+PR.NearFit = NearFit;
+
+-- Feet right on the spot: yours on the ground, or the nearest creature's within ON_YD; the height
+-- and how far from the centre, or nil.
+local function OnSpot(x, y)
+	local best, bestD;
+	local h = LW.state and LW.state.hero;
+	local g = h and (h.gz or h.z);
+	if g and h.x and h.y and (not LW.Grounded or LW.Grounded()) then
+		local d = math.sqrt((h.x - x) * (h.x - x) + (h.y - y) * (h.y - y));
+		if d <= PR.ON_YD then
+			best, bestD = g, d;
+		end
+	end
+	local units = type(AZS_WorldUnits) == "function" and AZS_WorldUnits(0);
+	if type(units) == "table" then
+		for i = 1, table.getn(units) do
+			local u = units[i];
+			if type(u) == "table" and not u.player then
+				local ux, uy, uz = tonumber(u.x), tonumber(u.y), tonumber(u.z);
+				if ux and uy and uz then
+					local d = math.sqrt((ux - x) * (ux - x) + (uy - y) * (uy - y));
+					if d <= PR.ON_YD and (not bestD or d < bestD) then
+						best, bestD = uz, d;
+					end
+				end
+			end
+		end
+	end
+	return best, bestD;
+end
+PR.OnSpot = OnSpot;
+
+-- The height in a list nearest h.
+local function Nearest(list, h)
+	local best = list and list[1];
+	if not best then
+		return nil;
+	end
+	for i = 2, table.getn(list) do
+		if abs(list[i] - h) < abs(best - h) then
+			best = list[i];
+		end
+	end
+	return best;
+end
+
+-- The surface nearest h at (x, y), blended (1.37.02; 1.38): the terrain's own height where that's
+-- the one, else the same surface at the four 1 yd points round it, blended (a ramp, a stair, a
+-- floor's edge); nil if those spread over 6 yd (a wall, a ledge: then the nearest point's stands).
+local function Blend(x, y, h)
+	local g = GridAt(x, y);
+	if not g then
+		return nil;
+	end
+	local t = TerrainAt(g, x, y);
+	if t and abs(t - h) < 0.1 then
+		return t;
+	end
+	local fi, fj = x - g.fx0, y - g.fy0;
+	local i0, j0 = floor(fi), floor(fj);
+	local a = Nearest(PointSurfaces(g, i0, j0), h);
+	local b = Nearest(PointSurfaces(g, i0, j0 + 1), h);
+	local c = Nearest(PointSurfaces(g, i0 + 1, j0), h);
+	local d = Nearest(PointSurfaces(g, i0 + 1, j0 + 1), h);
+	if not (a and b and c and d) or max(a, b, c, d) - min(a, b, c, d) > 6 then
+		return nil;
+	end
+	local u, v = fi - i0, fj - j0;
+	return (a * (1 - v) + b * v) * (1 - u) + (c * (1 - v) + d * v) * u;
+end
+PR.Blend = Blend;
+
+-- The map's floor at (x, y) nearest a height, or nil (no map there, or none within `within` yd);
+-- blended between the grid points round it where they agree.
+local function Floor(x, y, ref, within)
+	local surf = MapSurfaces(x, y);
+	if not (surf and surf[1]) then
+		return nil;
+	end
+	local best = ref and Nearest(surf, ref) or surf[1];
+	if ref and within and abs(best - ref) > within then
+		return nil;
+	end
+	return Blend(x, y, best) or best;
+end
+
+local function Take(rec, z, from)
+	rec.z, rec.zFrom, rec.zRank = z, from, RANK[from];
+end
+
+local function Height(rec, x, y)
+	if not (x and y) then
+		return rec.z or 0;
+	end
+	-- its place for the height: the first one known, unless the place itself moved (2 yd or more)
+	if rec.hx and ((rec.hx - x) * (rec.hx - x) + (rec.hy - y) * (rec.hy - y) >= 4) then
+		rec.z, rec.zFrom, rec.zRank, rec.onD, rec.hx, rec.hy, rec.nearAt = nil, nil, nil, nil, nil, nil, nil;
+	end
+	if not rec.hx then
+		rec.hx, rec.hy = x, y;
+	end
+	x, y = rec.hx, rec.hy;
+	local rank = rec.zRank or 0;
+	-- feet on the spot: the best there is (each later one only if it stood half as far from the centre)
+	local oz, od = OnSpot(x, y);
+	if oz and (rank < RANK.on or od < (rec.onD or 99) / 2) then
+		-- on a known map the floor there nearest those feet (the exact spot), if one is that near
+		Take(rec, Floor(x, y, oz, 1.5) or oz, "on");
+		rec.onD = max(od, 0.05);
+		return rec.z;
+	end
+	if rank >= RANK.map then
+		return rec.z; -- settled: nothing below "on" moves it
+	end
+	local now = GetTime();
+	if rec.nearAt and now - rec.nearAt < 0.5 and now >= rec.nearAt then
+		return rec.z or 0;
+	end
+	rec.nearAt = now;
+	local h = LW.state and LW.state.hero;
+	local g = h and (h.gz or h.z);
+	local med, n, fit = NearFit(x, y);
+	local nearZ = fit or med;
+	-- the map's ground: the floor nearest the creatures' height, else yours; not one well off the
+	-- creatures' (the server may have changed that ground)
+	local mz = Floor(x, y, nearZ or rec.z or g);
+	if mz and nearZ and abs(mz - nearZ) > PR.MAP_TRUST then
+		mz = nil;
+	end
+	if mz then
+		Take(rec, mz, "map");
+	elseif nearZ and (n or 0) >= 1 and rank < RANK.near then
+		Take(rec, nearZ, "near");
+		rec.nearN = n;
+	elseif nearZ and rec.zFrom == "near" and (rec.nearN or 0) < 4 and (n or 0) >= 4 then
+		-- a first guess from one to three creatures gives way, once, to one from four or more
+		Take(rec, nearZ, "near");
+		rec.nearN = n;
+	elseif not rec.z and g then
+		Take(rec, g, "you");
 	end
 	return rec.z or 0;
 end
 PR.Height = Height;
+
+-- /lairs portal: where the goblin portal is and how its height was found.
+function PR.Status(print)
+	local v = PR.Vault();
+	if not v then
+		print("No goblin portal standing.");
+		return;
+	end
+	print(string.format("Goblin portal at map %.5f, %.5f: world %.1f, %.1f, height %.1f (%s).", v.mx or 0, v.my or 0,
+		v.x or 0, v.y or 0, v.z or 0, tostring(vault and vault.zFrom or "?")));
+	local surf = MapSurfaces(v.x, v.y);
+	if surf then
+		local t = {};
+		for i = 1, table.getn(surf) do
+			t[i] = string.format("%.1f", surf[i]);
+		end
+		print("  The map's ground there: " .. table.concat(t, ", "));
+	else
+		print("  No map ground for this arena (the creatures' and yours are used).");
+	end
+	local units = type(AZS_WorldUnits) == "function" and AZS_WorldUnits(0) or {};
+	local shown = 0;
+	for _, u in ipairs(units) do
+		local ux, uy, uz = tonumber(u.x), tonumber(u.y), tonumber(u.z);
+		if ux and uy and uz and not u.player then
+			local d = math.sqrt((ux - v.x) * (ux - v.x) + (uy - v.y) * (uy - v.y));
+			if d <= 4 and shown < 8 then
+				shown = shown + 1;
+				print(string.format("  Within 4 yd: entry %s at %.1f yd, height %.1f", tostring(u.entry or "?"), d, uz));
+			end
+		end
+	end
+	if shown == 0 then
+		print("  Nothing listed within 4 yd of it.");
+	end
+end
 
 -- The goblin portal: its world place (x, y, z), its seconds left (nil: not known) and whether a
 -- hero has stepped in (the treasury's countdown or the treasury itself).
@@ -508,6 +860,7 @@ function PR.Vault()
 	local x, y = PR.MapToWorld(vault.mx, vault.my);
 	-- its height: the ground's is not told (Height says how it's found)
 	local z = Height(vault, x, y);
+	x, y = vault.hx or x, vault.hy or y; -- drawn at the place its height was found for
 	local left;
 	if vault.timed then
 		local now = RunNow();
@@ -548,7 +901,8 @@ function PR.Teleports()
 		for _, mk in ipairs(tele) do
 			local x, y = PR.MapToWorld(mk.mx, mk.my);
 			local t = seenT["m:" .. MarkKey(mk)];
-			table.insert(out, { x = x, y = y, z = t and x and Height(t, x, y) or nil, mx = mk.mx, my = mk.my, left = TeleLeft(t) });
+			local z = t and x and Height(t, x, y) or nil;
+			table.insert(out, { x = t and t.hx or x, y = t and t.hy or y, z = z, mx = mk.mx, my = mk.my, left = TeleLeft(t) });
 		end
 	end
 	return out;
@@ -597,10 +951,9 @@ function PR.RiftPortal()
 		return nil;
 	end
 	local x, y = PR.MapToWorld(mk.mx, mk.my);
-	if mk.wx ~= x or mk.wy ~= y then
-		mk.wx, mk.wy, mk.z, mk.zFrom, mk.nearAt = x, y, nil, nil, nil; -- moved: its height again
-	end
-	return { x = x, y = y, z = Height(mk, x, y), open = rift.open };
+	-- (Height keeps its first place and finds the height again only if it moved 2 yd or more)
+	local z = Height(mk, x, y);
+	return { x = mk.hx or x, y = mk.hy or y, z = z, open = rift.open };
 end
 
 -- Rows for the timers box: { name, status, colour key } each, as its settings say.
