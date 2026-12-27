@@ -53,6 +53,19 @@ local function Clock(t)
 end
 ME.Clock = Clock;
 
+-- A split's difference (1.36.04): +6s, -12s, +1min, +1min1s; 0s for none.
+local function Diff(d)
+	d = tonumber(d) or 0;
+	local t = floor(abs(d) + 0.5);
+	if t == 0 then
+		return "0s";
+	end
+	local m, sec = floor(t / 60), t % 60;
+	local s = (m > 0 and (m .. "min") or "") .. ((sec > 0 or m == 0) and (sec .. "s") or "");
+	return (d < 0 and "-" or "+") .. s;
+end
+ME.Diff = Diff;
+
 local function Pct(a, b)
 	if not b or b <= 0 then
 		return "0%";
@@ -567,7 +580,7 @@ local function SplitLines(r, live)
 		local gold = best and k.t <= best + 0.05;
 		local right = Clock(k.t);
 		if d then
-			right = right .. "  " .. (d > 0 and "+" or "") .. Clock(d);
+			right = right .. "  " .. Diff(d);
 			last = d;
 		end
 		local tip = {};
@@ -622,7 +635,7 @@ local function SplitLines(r, live)
 	if e and e.total then
 		head = string.format("%s best %s", who, Clock(e.total));
 		if last then
-			head = head .. string.format(" · pace %s%s", last > 0 and "+" or "", Clock(last));
+			head = head .. " · pace " .. Diff(last);
 		end
 	else
 		head = string.format("No %s victory here yet to race", who);
