@@ -1354,7 +1354,19 @@ local function Readiness(def)
 	elseif own.talent then
 		return false, string.format("Your hero needs the %s talent.", def.name);
 	elseif own.set then
-		return false, "Your hero needs the set's 6 pieces on.";
+		-- (1.39.02) the pieces and stars the game asks (AZS_GEN.setRules), where it says
+		local R = type(AZS_GEN) == "table" and type(AZS_GEN.setRules) == "table" and AZS_GEN.setRules or nil;
+		local n = tonumber(own.pieces) or 6;
+		local stars;
+		if R and type(R.pieces) == "table" then
+			for i, p in ipairs(R.pieces) do
+				if p == n and R.stars then
+					stars = tonumber(R.stars[i]);
+				end
+			end
+		end
+		return false, stars and stars > 1 and string.format("Your hero needs %d of the set's pieces on, at %d+ stars.", n, stars)
+			or string.format("Your hero needs %d of the set's pieces on.", n);
 	elseif own.legend then
 		return false, string.format("Your hero needs %s.", own.lname or "the jewelry");
 	end
@@ -1834,6 +1846,10 @@ local function StatusLines()
 	local size;
 	if d.shape == "cone" then
 		size = string.format("Size: %.1f yd long, %d degrees wide (%s)", R, st.angle or 90, from);
+	elseif d.shape == "line" and d.link then
+		size = string.format("Size: from one cast's spot to the next, %g yd wide", tonumber(st.wide) or d.width or 1);
+	elseif d.shape == "line" then
+		size = string.format("Size: %.1f yd long, %g yd wide (%s)", R, tonumber(st.wide) or d.width or 1, from);
 	else
 		size = string.format("Size: %.1f yd radius (%s)", R, from);
 	end
@@ -1975,13 +1991,13 @@ local function SettingRows(panel)
 	end
 	local function Get(key) return function() return S()[key]; end; end
 	local function Put(key) return function(v) S()[key] = v; Mark(key); end; end
-	local function Progress(d) return (Round(d) and S().mode == "cooldown") or d.shape == "ground"; end
+	local function Progress(d) return (Round(d) and S().mode == "cooldown") or d.shape == "ground" or (d.shape == "line" and not d.link); end
 	local function Col(key) return function() return TL().Color(selected, key); end; end
 	local function Def(key) return function() return TL().Defaults(selected)[key]; end; end
 
 	Section(panel, "Behaviour");
 	Choice(panel, "When", Round, ModeChoices, Get("mode"), Put("mode"), "mode");
-	Stepper(panel, "Flash length", function(d) return (Round(d) and S().mode == "cast") or d.shape == "burst"; end,
+	Stepper(panel, "Flash length", function(d) return (Round(d) and S().mode == "cast") or d.shape == "burst" or d.shape == "line"; end,
 		Get("flash"), Put("flash"), 0.1, 0.1, 5, Sec, "flash");
 	-- fewer at once (a pack dying together, many spots), for a calmer screen or a slower computer
 	Stepper(panel, "Most at once", Many, Get("most"), Put("most"), 1, 0, 40,
@@ -2017,6 +2033,9 @@ local function SettingRows(panel)
 		  { "All off", function() O.SpellRanges(selected.class, false); end } });
 	Stepper(panel, "Cone width", function(d) return d.shape == "cone"; end, Get("angle"), Put("angle"), 5, 20, 180,
 		function(v) return string.format("%d degrees", v); end, "angle");
+	-- (1.39.01) a strip's width
+	Stepper(panel, "Strip width", function(d) return d.shape == "line"; end, Get("wide"), Put("wide"), 0.5, 0.5, 20,
+		function(v) return Yd(v or 1); end, "wide");
 
 	Section(panel, "Look");
 	Color(panel, "Outline colour", nil, Col("line"), Def("line"), function() Mark("line"); end, "line");
@@ -2426,6 +2445,7 @@ local function BuildGeneral()
 	Text(g, "/lairs", nil, function() return "opens this window"; end);
 	Text(g, "/lairs tele", nil, function() return "opens it on your class's telegraphs"; end);
 	Text(g, "/lairs tele status", nil, function() return "the telegraphs your hero has, their sizes and cooldowns"; end);
+	Text(g, "/lairs tele feed", nil, function() return "the last hits the game sent for your watched spells, as it told them"; end);
 	Text(g, "/lairs sound status", nil, function() return "the skills you gave a sound, and the last one played"; end);
 	Text(g, "/lairs perf", nil, function() return "what the drawing has cost since you last asked"; end);
 	Text(g, "/lairs test", nil, function() return "made-up lairs round you, anywhere"; end);

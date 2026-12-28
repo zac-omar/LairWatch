@@ -1370,6 +1370,94 @@ function D.TelCone(H, L, a0, a1, st, alpha, p, since)
 	end
 end
 
+-- ─── strips (1.39.01): a rectangle on the ground ─────────────────────────────────────────────
+
+-- The four corners of the strip from (u0, v0) of frame H, the way (ca, sa) points, from t0 to t1
+-- yd along it, hw yd either side, into PX/PY. False when a corner is past the horizon.
+local function AddRect(H, u0, v0, ca, sa, hw, t0, t1)
+	local nx, ny = -sa * hw, ca * hw;
+	return AddPt(H, u0 + ca * t0 + nx, v0 + sa * t0 + ny) and AddPt(H, u0 + ca * t1 + nx, v0 + sa * t1 + ny)
+		and AddPt(H, u0 + ca * t1 - nx, v0 + sa * t1 - ny) and AddPt(H, u0 + ca * t0 - nx, v0 + sa * t0 - ny);
+end
+
+-- A strip L yd long and 2 hw wide from (u0, v0) of frame H, the way `ang` points (the ground's own
+-- angle, as a cone's); as KeepRing.
+function D.KeepRect(key, H, u0, v0, ang, L, hw, alpha, st, p, since)
+	local ox, oy = Map(H, u0, v0);
+	if not ox then
+		return nil;
+	end
+	local ca, sa = cos(ang), sin(ang);
+	local nx, ny = -sa * hw, ca * hw;
+	do local x, y = Map(H, u0 + ca * L + nx, v0 + sa * L + ny); SigPt(1, x, y, ox, oy); end
+	do local x, y = Map(H, u0 + ca * L - nx, v0 + sa * L - ny); SigPt(3, x, y, ox, oy); end
+	do local x, y = Map(H, u0 + nx, v0 + ny); SigPt(5, x, y, ox, oy); end
+	local n = SigStyle(6, st);
+	SIG[n + 1] = p and p * 300 or -1;
+	SIG[n + 2] = since and since < 0.45 and since * 300 or -1;
+	return D.Keep(key, ox, oy, alpha, n + 2);
+end
+
+-- The edge of a strip: its four sides, w units wide.
+local function RectEdge(H, u0, v0, ca, sa, hw, L, w, c, al)
+	if (c[4] or 1) * al <= 0.003 then
+		return;
+	end
+	local nx, ny = -sa * hw, ca * hw;
+	local ax, ay = Map(H, u0 + nx, v0 + ny);
+	local bx, by = Map(H, u0 + ca * L + nx, v0 + sa * L + ny);
+	local cx, cy = Map(H, u0 + ca * L - nx, v0 + sa * L - ny);
+	local dx, dy = Map(H, u0 - nx, v0 - ny);
+	if ax and bx then TexSegment(ax, ay, bx, by, w, c, al); end
+	if bx and cx then TexSegment(bx, by, cx, cy, w, c, al); end
+	if cx and dx then TexSegment(cx, cy, dx, dy, w, c, al); end
+	if dx and ax then TexSegment(dx, dy, ax, ay, w, c, al); end
+end
+
+-- A strip on the ground (as D.TelCone): its fill (p: the part from its start filled, the rest
+-- faint), its edge, glow and the fill's front line, each part as its settings have it.
+function D.TelRect(H, u0, v0, ang, L, hw, st, alpha, p, since)
+	local fill, area, front = st.fillOn ~= false, st.areaOn ~= false, st.frontOn ~= false;
+	local ca, sa = cos(ang), sin(ang);
+	local pulse = 0;
+	if since and since < 0.35 and st.pulseOn ~= false then
+		pulse = 1 - since / 0.35;
+	end
+	if p then
+		if p < 1 and area then
+			PN = 0;
+			if AddRect(H, u0, v0, ca, sa, hw, L * p, L) then
+				FillPoly(st.fill, alpha * 0.35, st.strip);
+			end
+		end
+		PN = 0;
+		if fill and p > 0 and AddRect(H, u0, v0, ca, sa, hw, 0, L * p) then
+			FillPoly(st.fill, alpha * (1 + pulse), st.strip);
+		end
+	elseif fill then
+		PN = 0;
+		if AddRect(H, u0, v0, ca, sa, hw, 0, L) then
+			FillPoly(st.fill, alpha * (1 + pulse), st.strip);
+		end
+	end
+	local alpha2 = alpha * (1 + pulse * 0.6);
+	if st.glow then
+		RectEdge(H, u0, v0, ca, sa, hw, L, st.width * 3, st.line, alpha2 * 0.3);
+	end
+	if st.lineOn ~= false then
+		RectEdge(H, u0, v0, ca, sa, hw, L, st.width, st.line, alpha2);
+	end
+	if front and p and p > 0.02 and p < 1 then
+		local c = Bright(st.fill);
+		local nx, ny = -sa * hw, ca * hw;
+		local x0, y0 = Map(H, u0 + ca * L * p + nx, v0 + sa * L * p + ny);
+		local x1, y1 = Map(H, u0 + ca * L * p - nx, v0 + sa * L * p - ny);
+		if x0 and x1 then
+			TexSegment(x0, y0, x1, y1, st.width + 1, c, alpha);
+		end
+	end
+end
+
 -- ─── labels ──────────────────────────────────────────────────────────────────────────────────
 
 local FONT = "Fonts\\FRIZQT__.TTF";
