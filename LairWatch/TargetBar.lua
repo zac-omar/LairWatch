@@ -142,20 +142,15 @@ local f;          -- the frame
 local P = {};     -- its textures and texts by name
 
 local function Font(fs, size)
-	local path = GameFontHighlightSmall and GameFontHighlightSmall:GetFont() or "Fonts\\FRIZQT__.TTF";
 	if ( fs.size ~= size ) then
+		local path = GameFontHighlightSmall and GameFontHighlightSmall:GetFont() or "Fonts\\FRIZQT__.TTF";
 		fs:SetFont(path, size, "OUTLINE");
 		fs.size = size;
 	end
 end
 
--- A text, sent only when it changed.
-local function Say(fs, text)
-	if ( fs.said ~= text ) then
-		fs:SetText(text);
-		fs.said = text;
-	end
-end
+-- A text, its colour, place and whether it shows, each sent only when it changed (Draw.lua).
+local Say, Tint, SeenOn, Pin = LW.Say, LW.Tint, LW.Seen, LW.Pin;
 
 local function Tex(layer, path, blend)
 	local t = f:CreateTexture(nil, layer);
@@ -406,16 +401,26 @@ local CLASS_RGB = { WARRIOR = { 0.78, 0.61, 0.43 }, PALADIN = { 0.96, 0.55, 0.73
 -- whom it's after: its marks (the game's attack cursor, the chat frame's small arrow), its plain colour
 local TOT_MARKS = { sword = "Interface\\Cursor\\Attack", arrow = "Interface\\ChatFrame\\ChatFrameExpandArrow" };
 local TOT_RGB = { 0.85, 0.85, 0.9 };
-local function ClassOf(name, you, unit)
-	local function Key(c)
-		if ( tonumber(c) ) then
-			return CLASS_IDS[tonumber(c)];
-		elseif ( type(c) == "string" and c ~= "" ) then
-			-- (A-Z by hand: string.upper rewrites UTF-8 bytes under a code page)
-			return ( string.gsub(c, "[a-z]", function(ch) return string.char(string.byte(ch) - 32); end) );
+-- A class's key from its number or its name (each name worked out once).
+local classKeys = {};
+local function Raised(ch)
+	return string.char(string.byte(ch) - 32);
+end
+local function Key(c)
+	if ( tonumber(c) ) then
+		return CLASS_IDS[tonumber(c)];
+	elseif ( type(c) == "string" and c ~= "" ) then
+		-- (A-Z by hand: string.upper rewrites UTF-8 bytes under a code page)
+		local k = classKeys[c];
+		if ( not k ) then
+			k = string.gsub(c, "[a-z]", Raised);
+			classKeys[c] = k;
 		end
-		return nil;
+		return k;
 	end
+	return nil;
+end
+local function ClassOf(name, you, unit)
 	local list = AZS_PARTY;
 	if ( type(list) == "table" and name ) then
 		for i = 1, table.getn(list) do
@@ -437,6 +442,7 @@ end
 
 -- Your target now: { name, hp, mx, exact, kind, id, dead, pw, pmx, ptype, tot, totYou, totClass }, nil
 -- with none.
+local NOW = {};
 function T.Read()
 	if ( T.Testing() ) then
 		return Demo(8 - (T.test - GetTime()));
@@ -444,7 +450,10 @@ function T.Read()
 	if ( not ( UnitExists and UnitExists("target") ) ) then
 		return nil;
 	end
-	local d = { name = UnitName and UnitName("target") or "" };
+	-- (one table, filled again each time: every field is set or cleared here)
+	local d = NOW;
+	d.name = UnitName and UnitName("target") or "";
+	d.id, d.tot, d.totYou, d.totClass = nil, nil, nil, nil;
 	d.hp = UnitHealth and UnitHealth("target") or 0;
 	d.mx = UnitHealthMax and UnitHealthMax("target") or 0;
 	local tg = AZS_TARGET;
@@ -481,6 +490,14 @@ function T.Read()
 	return d;
 end
 
+local function Timed(e, duration, ends)
+	duration, ends = tonumber(duration), tonumber(ends);
+	if ( duration and duration > 0 and ends and ends > 0 and GetTime ) then
+		e.max, e.left = duration, math.max(0, ends - GetTime());
+	end
+	return e;
+end
+
 -- Its debuffs and buffs: { tex, stacks, left, max, type, index, buff } each. A guardian's or a
 -- boss's debuffs as the game lists them, with their times; any other's as the client has them.
 function T.Auras(d)
@@ -502,14 +519,7 @@ function T.Auras(d)
 		end
 	end
 	-- this client's auras: (name, rank, icon, count, type, duration, expirationTime), the time left
-	-- where it gives one
-	local function Timed(e, duration, ends)
-		duration, ends = tonumber(duration), tonumber(ends);
-		if ( duration and duration > 0 and ends and ends > 0 and GetTime ) then
-			e.max, e.left = duration, math.max(0, ends - GetTime());
-		end
-		return e;
-	end
+	-- where it gives one (Timed)
 	if ( table.getn(deb) == 0 and UnitDebuff ) then
 		for i = 1, 40 do
 			local name, _, tex, count, kind, duration, ends = UnitDebuff("target", i);
@@ -596,14 +606,13 @@ local function Numbers(s, d)
 	return "";
 end
 
--- "|cffrrggbb": a colour code for a text.
+-- "|cffrrggbb": a colour code for a text (light: that far toward white).
+local function Part(v, k)
+	return math.floor(math.max(0, math.min(1, v + (1 - v) * k)) * 255 + 0.5);
+end
 local function Hex(c, light)
 	local k = light or 0;
-	local function H(v)
-		local n = math.floor(math.max(0, math.min(1, v + (1 - v) * k)) * 255 + 0.5);
-		return string.format("%02x", n);
-	end
-	return "|cff" .. H(c[1]) .. H(c[2]) .. H(c[3]);
+	return LW.HexOf(Part(c[1], k), Part(c[2], k), Part(c[3], k));
 end
 
 -- Its kind's word, in the game's language (none for an ordinary enemy or a friend).
@@ -661,8 +670,11 @@ end
 -- font option re-faces every text, ours included, in the middle of a session.
 local function Wide(text, size)
 	local m = P.meas;
-	local key = tostring(m.GetFont and m:GetFont()) .. "\1" .. size .. "\1" .. text;
-	local w = T.wide and T.wide[key];
+	-- (kept by face, then size, then text)
+	local face = m.GetFont and m:GetFont() or false;
+	local of = T.wide and T.wide[face];
+	of = of and of[size];
+	local w = of and of[text];
 	if ( w ) then
 		return w;
 	end
@@ -673,7 +685,10 @@ local function Wide(text, size)
 		if ( not T.wide or T.wideCount > 64 ) then
 			T.wide, T.wideCount = {}, 0;
 		end
-		T.wide[key] = w;
+		of = T.wide[face] or {};
+		T.wide[face] = of;
+		of[size] = of[size] or {};
+		of[size][text] = w;
 		T.wideCount = T.wideCount + 1;
 	end
 	return w;
@@ -691,11 +706,16 @@ local function NameLine(s, d, room, withWord)
 	local lc = Hex(s.levelRGB);
 	local word = withWord and s.kindTag and KindWord(d.kind);
 	local wc = Hex(KindColor(s, d.kind), 0.1);
-	local key = table.concat({ d.name or "", tostring(lv), at, tostring(word), hc, lc, wc, tostring(room), s.nameSize,
-		tostring(P.meas.GetFont and P.meas:GetFont()) }, "|");
-	local kept = T.names and T.names[key];
-	if ( kept ) then
-		return kept[1], kept[2];
+	local face = P.meas.GetFont and P.meas:GetFont() or nil;
+	-- the lines made lately, the one wanted most frames among them: { its parts, text, whole }
+	local kept = T.names or {};
+	T.names = kept;
+	for i = 1, table.getn(kept) do
+		local e = kept[i];
+		if ( e.name == d.name and e.lv == lv and e.at == at and e.word == word and e.hc == hc and e.lc == lc and e.wc == wc
+				and e.room == room and e.size == s.nameSize and e.face == face ) then
+			return e.text, e.whole;
+		end
 	end
 	local function Build(name, withIt)
 		local text = hc .. name .. "|r";
@@ -729,11 +749,12 @@ local function NameLine(s, d, room, withWord)
 			text = Build(shown .. "...", false);
 		end
 	end
-	if ( not T.names or T.nameCount > 40 ) then
-		T.names, T.nameCount = {}, 0;
+	-- (the last 8: a target's own two or three, and the ones before)
+	if ( table.getn(kept) >= 8 ) then
+		table.remove(kept);
 	end
-	T.names[key] = { text, whole };
-	T.nameCount = T.nameCount + 1;
+	table.insert(kept, 1, { name = d.name, lv = lv, at = at, word = word, hc = hc, lc = lc, wc = wc, room = room, size = s.nameSize,
+		face = face, text = text, whole = whole });
 	return text, whole;
 end
 
@@ -762,34 +783,34 @@ local function Level(s, d, W, H, y0, a, lw)
 	if ( not lv or ( at ~= "left" and at ~= "inside" and at ~= "row" ) ) then
 		Off(P.levelBg);
 		Off(P.levelLine);
-		P.levelFs:Hide();
+		SeenOn(P.levelFs, false);
 		return;
 	end
 	local fs, c = P.levelFs, s.levelRGB;
 	Font(fs, s.levelSize);
 	Say(fs, lv);
-	fs:SetTextColor(c[1], c[2], c[3], a);
-	fs:ClearAllPoints();
+	Tint(fs, c[1], c[2], c[3], a);
 	if ( at == "inside" ) then
-		fs:SetPoint("LEFT", f, "BOTTOMLEFT", 4, y0 + H / 2);
+		Pin(fs, "LEFT", f, "BOTTOMLEFT", 4, y0 + H / 2);
 		Off(P.levelBg);
 		Off(P.levelLine);
 	elseif ( at == "row" ) then
 		if ( s.namePos == "below" ) then
-			fs:SetPoint("TOPLEFT", f, "BOTTOMLEFT", 0, -( s.nameSize + 4 ));
+			Pin(fs, "TOPLEFT", f, "BOTTOMLEFT", 0, -( s.nameSize + 4 ));
 		else
-			fs:SetPoint("BOTTOMLEFT", f, "TOPLEFT", 0, s.nameSize + 4);
+			Pin(fs, "BOTTOMLEFT", f, "TOPLEFT", 0, s.nameSize + 4);
 		end
 		Off(P.levelBg);
 		Off(P.levelLine);
 	else
 		Put(P.levelBg, -lw, 0, lw, H + y0, 0, 0, 0, a * math.max(s.bgAlpha, 0.35));
 		Put(P.levelLine, -1, 0, 1, H + y0, 0.02, 0.02, 0.03, a * 0.9);
-		fs:SetPoint("CENTER", f, "BOTTOMLEFT", -lw / 2, (H + y0) / 2);
+		Pin(fs, "CENTER", f, "BOTTOMLEFT", -lw / 2, (H + y0) / 2);
 	end
-	fs:Show();
+	SeenOn(fs, true);
 end
 
+local whoName, whoId; -- whom T.who was written for
 function T.Paint(d, now, dt)
 	local s = T.S();
 	local W, H = s.width, s.height;
@@ -802,9 +823,12 @@ function T.Paint(d, now, dt)
 	end
 	local frac = d.mx > 0 and math.max(0, math.min(1, d.hp / d.mx)) or 0;
 	-- a new target: shown at once, not eased from the last one's
-	local who = tostring(d.name) .. ":" .. tostring(d.id);
-	if ( T.who ~= who ) then
-		T.who, T.hp, T.trail = who, frac, frac;
+	if ( T.who == nil or whoName ~= d.name or whoId ~= d.id ) then
+		whoName, whoId = d.name, d.id;
+		local who = tostring(d.name) .. ":" .. tostring(d.id);
+		if ( T.who ~= who ) then
+			T.who, T.hp, T.trail = who, frac, frac;
+		end
 	end
 	if ( s.smooth ) then
 		T.hp = T.hp + (frac - T.hp) * math.min(1, dt * 12);
@@ -906,22 +930,18 @@ function T.Paint(d, now, dt)
 	local text = Numbers(s, d);
 	Font(P.text, s.textSize);
 	if ( text ~= "" ) then
-		if ( P.text.at ~= s.textPos or P.text.y0 ~= y0 or P.text.H ~= H ) then
-			P.text:ClearAllPoints();
-			if ( s.textPos == "left" ) then
-				P.text:SetPoint("LEFT", f, "BOTTOMLEFT", 4, y0 + H / 2);
-			elseif ( s.textPos == "right" ) then
-				P.text:SetPoint("RIGHT", f, "BOTTOMRIGHT", -4, y0 + H / 2);
-			else
-				P.text:SetPoint("CENTER", f, "BOTTOM", 0, y0 + H / 2);
-			end
-			P.text.at, P.text.y0, P.text.H = s.textPos, y0, H;
+		if ( s.textPos == "left" ) then
+			Pin(P.text, "LEFT", f, "BOTTOMLEFT", 4, y0 + H / 2);
+		elseif ( s.textPos == "right" ) then
+			Pin(P.text, "RIGHT", f, "BOTTOMRIGHT", -4, y0 + H / 2);
+		else
+			Pin(P.text, "CENTER", f, "BOTTOM", 0, y0 + H / 2);
 		end
 		Say(P.text, text);
-		P.text:SetTextColor(1, 1, 1, a);
-		P.text:Show();
+		Tint(P.text, 1, 1, 1, a);
+		SeenOn(P.text, true);
 	else
-		P.text:Hide();
+		SeenOn(P.text, false);
 	end
 	-- its name (above, inside or under it), its kind's word and whom it's after (the user's players,
 	-- 2026-11-26: "have the guardian/elite/boss setting put on that 2nd row above the mobs name on the
@@ -981,22 +1001,22 @@ function T.Paint(d, now, dt)
 			end
 		end
 		Say(P.name, shown);
-		P.name:ClearAllPoints();
 		if ( nameAt == "inside" ) then
-			P.name:SetPoint("LEFT", f, "BOTTOMLEFT", 4, y0 + H / 2);
+			Pin(P.name, "LEFT", f, "BOTTOMLEFT", 4, y0 + H / 2);
 		elseif ( below ) then
-			P.name:SetPoint("TOPLEFT", f, "BOTTOMLEFT", -lw, -2);
+			Pin(P.name, "TOPLEFT", f, "BOTTOMLEFT", -lw, -2);
 			T.bottom = line;
 		else
-			P.name:SetPoint("BOTTOMLEFT", f, "TOPLEFT", -lw, 2);
+			Pin(P.name, "BOTTOMLEFT", f, "TOPLEFT", -lw, 2);
 			T.top = line;
 		end
-		if ( P.name.SetAlpha ) then
+		if ( P.name.alphaSet ~= a and P.name.SetAlpha ) then
 			P.name:SetAlpha(a);
+			P.name.alphaSet = a;
 		end
-		P.name:Show();
+		SeenOn(P.name, true);
 	else
-		P.name:Hide();
+		SeenOn(P.name, false);
 	end
 	-- the row beyond the name's: where it starts, and how far everything reaches with it
 	local y2 = s.nameSize + 4;
@@ -1011,31 +1031,29 @@ function T.Paint(d, now, dt)
 		local c = KindColor(s, d.kind);
 		Font(P.kind, 10);
 		Say(P.kind, word);
-		P.kind:SetTextColor(c[1] + (1 - c[1]) * 0.1, c[2] + (1 - c[2]) * 0.1, c[3] + (1 - c[3]) * 0.1, a);
-		P.kind:ClearAllPoints();
+		Tint(P.kind, c[1] + (1 - c[1]) * 0.1, c[2] + (1 - c[2]) * 0.1, c[3] + (1 - c[3]) * 0.1, a);
 		if ( below ) then
-			P.kind:SetPoint("TOPLEFT", f, "BOTTOMLEFT", -lw + wordX, -y2);
+			Pin(P.kind, "TOPLEFT", f, "BOTTOMLEFT", -lw + wordX, -y2);
 		else
-			P.kind:SetPoint("BOTTOMLEFT", f, "TOPLEFT", -lw + wordX, y2);
+			Pin(P.kind, "BOTTOMLEFT", f, "TOPLEFT", -lw + wordX, y2);
 		end
-		P.kind:Show();
+		SeenOn(P.kind, true);
 	else
-		P.kind:Hide();
+		SeenOn(P.kind, false);
 	end
 	if ( tot ) then
 		local y = totUp and y2 or 2;
 		-- after you: a soft beat
 		local beat = you and ( 0.8 + 0.2 * math.sin(now * 5) ) or 1;
-		P.tot:SetTextColor(TOT_RGB[1], TOT_RGB[2], TOT_RGB[3], a * beat);
-		P.tot:ClearAllPoints();
+		Tint(P.tot, TOT_RGB[1], TOT_RGB[2], TOT_RGB[3], a * beat);
 		if ( below ) then
-			P.tot:SetPoint("TOPRIGHT", f, "BOTTOMRIGHT", 0, -y);
+			Pin(P.tot, "TOPRIGHT", f, "BOTTOMRIGHT", 0, -y);
 			T.bottom = math.max(T.bottom, line);
 		else
-			P.tot:SetPoint("BOTTOMRIGHT", f, "TOPRIGHT", 0, y);
+			Pin(P.tot, "BOTTOMRIGHT", f, "TOPRIGHT", 0, y);
 			T.top = math.max(T.top, line);
 		end
-		P.tot:Show();
+		SeenOn(P.tot, true);
 		-- its mark, just before it, as tall as the text (the sword is the attack cursor, its tip to the
 		-- upper left: mirrored, so it points at the name)
 		if ( icon ) then
@@ -1053,7 +1071,7 @@ function T.Paint(d, now, dt)
 			Off(P.totIcon);
 		end
 	else
-		P.tot:Hide();
+		SeenOn(P.tot, false);
 		Off(P.totIcon);
 	end
 	Level(s, d, W, H, y0, a, lw);
@@ -1061,14 +1079,13 @@ function T.Paint(d, now, dt)
 	if ( not s.locked ) then
 		Put(P.handle, -3 - lw, -3, W + lw + 6, H + y0 + 6, 0.75, 0.55, 1, 0.25 + 0.1 * math.sin(now * 4));
 		Font(P.hint, 10);
-		P.hint:ClearAllPoints();
-		P.hint:SetPoint("BOTTOM", f, "TOP", 0, T.top + 2);
+		Pin(P.hint, "BOTTOM", f, "TOP", 0, T.top + 2);
 		Say(P.hint, L("Drag to move, right-click to lock"));
-		P.hint:SetTextColor(0.85, 0.75, 1, 1);
-		P.hint:Show();
+		Tint(P.hint, 0.85, 0.75, 1, 1);
+		SeenOn(P.hint, true);
 	else
 		Off(P.handle);
-		P.hint:Hide();
+		SeenOn(P.hint, false);
 	end
 	if ( f.mouse ~= not s.locked ) then
 		f:EnableMouse(not s.locked);
@@ -1095,6 +1112,7 @@ local function Icon(n)
 	ic.shade = ic:CreateTexture(nil, "OVERLAY");
 	ic.shade:SetTexture(SOLID);
 	ic.shade:SetVertexColor(0, 0, 0, 0.55);
+	ic.shade:SetPoint("TOPLEFT", ic, "TOPLEFT", 0, 0);
 	local font = GameFontHighlightSmall and GameFontHighlightSmall:GetFont() or "Fonts\\FRIZQT__.TTF";
 	ic.time = ic:CreateFontString(nil, "OVERLAY");
 	ic.time:SetFont(font, 10, "OUTLINE");
@@ -1126,20 +1144,25 @@ local function Icon(n)
 	return ic;
 end
 
+local BLACK = { 0, 0, 0 };
 -- One aura's icon: its picture, edge, stacks, time left and its shade.
 local function Show1(ic, e, size, s)
-	ic:SetWidth(size);
-	ic:SetHeight(size);
+	if ( ic.sized ~= size ) then
+		ic:SetWidth(size);
+		ic:SetHeight(size);
+		ic.shade:SetWidth(size);
+		ic.sized = size;
+	end
 	if ( ic.path ~= e.tex ) then
 		ic.tex:SetTexture(e.tex);
 		ic.path = e.tex;
 	end
 	ic.index, ic.buff, ic.name = e.index, e.buff, e.name;
-	local c = { 0, 0, 0 };
+	local c = BLACK;
 	if ( not e.buff and s.typeColor ) then
 		c = DISPEL[e.type or ""] or NODISPEL;
 	end
-	ic.edge:SetVertexColor(c[1], c[2], c[3], 0.95);
+	LW.Shade(ic.edge, c[1], c[2], c[3], 0.95);
 	if ( ic.fsize ~= size ) then
 		local font = GameFontHighlightSmall and GameFontHighlightSmall:GetFont() or "Fonts\\FRIZQT__.TTF";
 		ic.time:SetFont(font, math.max(8, math.floor(size * 0.45)), "OUTLINE");
@@ -1151,37 +1174,34 @@ local function Show1(ic, e, size, s)
 	if ( s.shade and timed ) then
 		local gone = 1 - math.max(0, math.min(1, e.left / e.max));
 		if ( gone > 0.01 ) then
-			ic.shade:ClearAllPoints();
-			ic.shade:SetPoint("TOPLEFT", ic, "TOPLEFT", 0, 0);
-			ic.shade:SetWidth(size);
 			ic.shade:SetHeight(math.max(0.5, size * gone));
-			ic.shade:Show();
+			SeenOn(ic.shade, true);
 		else
-			ic.shade:Hide();
+			SeenOn(ic.shade, false);
 		end
 	else
-		ic.shade:Hide();
+		SeenOn(ic.shade, false);
 	end
 	if ( s.timers and e.left and e.left > 0.05 ) then
 		local left = e.left;
-		ic.time:SetText(( left >= 60 and ( math.floor(left / 60) .. "m" ) ) or ( left >= 10 and tostring(math.floor(left)) )
+		Say(ic.time, ( left >= 60 and ( math.floor(left / 60) .. "m" ) ) or ( left >= 10 and tostring(math.floor(left)) )
 			or string.format("%.1f", left));
-		ic.time:SetTextColor(1, left < 3 and 0.6 or 1, left < 3 and 0.3 or 1);
-		ic.time:Show();
+		Tint(ic.time, 1, left < 3 and 0.6 or 1, left < 3 and 0.3 or 1);
+		SeenOn(ic.time, true);
 	else
-		ic.time:Hide();
+		SeenOn(ic.time, false);
 	end
 	if ( s.stacks and e.stacks and e.stacks > 1 ) then
-		ic.stack:SetText(tostring(e.stacks));
-		ic.stack:Show();
+		Say(ic.stack, tostring(e.stacks));
+		SeenOn(ic.stack, true);
 	else
-		ic.stack:Hide();
+		SeenOn(ic.stack, false);
 	end
 	if ( ic.mouse ~= s.tips ) then
 		ic:EnableMouse(s.tips and true or false);
 		ic.mouse = s.tips;
 	end
-	ic:Show();
+	SeenOn(ic, true);
 end
 
 -- A group's icons in rows of perRow from the bar outward: above it from `from` px over its top,
@@ -1208,11 +1228,10 @@ local function Lay(list, most, size, side, align, from, n, s)
 			x0 = W - rw;
 		end
 		local ic = Icon(n);
-		ic:ClearAllPoints();
 		if ( side == "below" ) then
-			ic:SetPoint("TOPLEFT", f, "BOTTOMLEFT", x0 + c * (size + gap), -(from + r * (size + gap)));
+			Pin(ic, "TOPLEFT", f, "BOTTOMLEFT", x0 + c * (size + gap), -(from + r * (size + gap)));
 		else
-			ic:SetPoint("BOTTOMLEFT", f, "TOPLEFT", x0 + c * (size + gap), from + r * (size + gap));
+			Pin(ic, "BOTTOMLEFT", f, "TOPLEFT", x0 + c * (size + gap), from + r * (size + gap));
 		end
 		Show1(ic, list[i], size, s);
 		n = n + 1;
@@ -1243,7 +1262,7 @@ function T.Icons(d)
 		end
 	end
 	for i = n, table.getn(T.icons) do
-		T.icons[i]:Hide();
+		SeenOn(T.icons[i], false);
 	end
 	T.shown.icons = n - 1;
 	T.shown.debuffs, T.shown.buffs = table.getn(deb), table.getn(buf);

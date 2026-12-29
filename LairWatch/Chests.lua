@@ -20,6 +20,7 @@
 
 LairWatch = LairWatch or {};
 local LW = LairWatch;
+local Say, Tint, Shade, SeenOn = LW.Say, LW.Tint, LW.Shade, LW.Seen; -- (Draw.lua: only what changed is sent)
 local CH = {};
 LW.chests = CH;
 
@@ -32,6 +33,10 @@ CH.SOON = 10;           -- its last seconds, in the "soon" colour
 CH.KINDS = { "cache", "boss", "cursed" };
 local KIND_OF = { [0] = "cache", [1] = "boss", [2] = "cursed" };
 local CAP = { cache = "Cache", boss = "Boss", cursed = "Cursed" };
+-- each kind's settings: its arrow, timer and ring
+local ARROW_KEY = { cache = "chestCacheArrow", boss = "chestBossArrow", cursed = "chestCursedArrow" };
+local TIMER_KEY = { boss = "chestBossTimer", cursed = "chestCursedTimer" };
+local RING_KEY = { cache = "chestCacheRing", boss = "chestBossRing", cursed = "chestCursedRing" };
 local NAME = { cache = "Cache", boss = "Boss chest", cursed = "Cursed chest" };
 local COLOR_KEY = { cache = "chestCache", boss = "chestBoss", cursed = "chestCursed" };
 local HOME = { cache = { "TOP", -120, -260 }, boss = { "TOP", 0, -350 }, cursed = { "TOP", 120, -260 } };
@@ -217,16 +222,17 @@ local function Colour(kind, left)
 end
 CH.Colour = Colour;
 
+local function Paint(c, s)
+	return LW.Hex(c[1], c[2], c[3]) .. s .. "|r";
+end
+
 -- Rows for the timers box, added to `out`: { name, status, colour key, bar } each.
 function CH.Rows(cfg, out)
 	out = out or {};
 	if not (cfg and cfg.enabled) then
 		return out;
 	end
-	local Clock, Hex = LW.Clock, LW.Hex;
-	local function Paint(c, s)
-		return Hex(c[1], c[2], c[3]) .. s .. "|r";
-	end
+	local Clock = LW.Clock;
 	if cfg.boxCursed then
 		local e, d = CH.Nearest("cursed");
 		if e then
@@ -285,7 +291,7 @@ function CH.Frame()
 	local R = cfg.chestRingYd or 2.5;
 	local fill = cfg.chestRingFill or 0.25;
 	for _, e in ipairs(CH.List()) do
-		if cfg["chest" .. CAP[e.kind] .. "Ring"] then
+		if cfg[RING_KEY[e.kind]] then
 			local c = Colour(e.kind, e.left);
 			local soon = e.left and e.kind == "cursed" and e.left <= CH.SOON;
 			local p = e.left and e.whole and fill > 0 and e.left / e.whole or nil;
@@ -299,7 +305,12 @@ function CH.Frame()
 			st.width = cfg.width or 2.5;
 			-- a ring with no time still shows its kind's fill, faintly
 			local pf = p or (fill > 0 and 1 or nil);
-			if D.KeepRing("lairwatch-chest-" .. tostring(e.id), nil, e.x, e.y, e.z, R, cfg.alpha or 1, st, pf, nil,
+			local key = e.key;
+			if not key or e.keyOf ~= e.id then
+				key = "lairwatch-chest-" .. tostring(e.id);
+				e.key, e.keyOf = key, e.id;
+			end
+			if D.KeepRing(key, nil, e.x, e.y, e.z, R, cfg.alpha or 1, st, pf, nil,
 					(soon and 1 or 0) + (e.kind == "cursed" and 2 or e.kind == "boss" and 4 or 0)) == false then
 				if D.Frame(FH, e.x, e.y, e.z, 6) then
 					D.TelCircle(FH, 0, 0, R, st, 1, pf, nil);
@@ -426,11 +437,10 @@ end
 local function Lay(F, cfg, arrowOn)
 	local size = cfg.chestSize or 56;
 	local ts = cfg.chestTextSize or 16;
-	local key = (arrowOn and 1 or 0) .. ":" .. size .. ":" .. ts;
-	if key == F.lay then
+	if arrowOn == F.layArrow and size == F.laySize and ts == F.layText then
 		return;
 	end
-	F.lay = key;
+	F.layArrow, F.laySize, F.layText = arrowOn, size, ts;
 	F.time:SetFont(FONT, ts * (arrowOn and 1 or 1.4), "OUTLINE");
 	F.label:ClearAllPoints();
 	F.time:ClearAllPoints();
@@ -459,9 +469,8 @@ end
 
 local function UpdateOne(F, cfg, hero, elapsed)
 	local kind = F.kind;
-	local cap = CAP[kind];
-	local arrowWanted = cfg["chest" .. cap .. "Arrow"];
-	local timerWanted = kind ~= "cache" and cfg["chest" .. cap .. "Timer"];
+	local arrowWanted = cfg[ARROW_KEY[kind]];
+	local timerWanted = kind ~= "cache" and cfg[TIMER_KEY[kind]];
 	if not (arrowWanted or timerWanted) then
 		return Hide(F);
 	end
@@ -483,6 +492,7 @@ local function UpdateOne(F, cfg, hero, elapsed)
 		local tex = (LW.POINTER_TEXTURES and LW.POINTER_TEXTURES[cfg.chestStyle or "gold"]) or (LW.POINTER_TEXTURES and LW.POINTER_TEXTURES.gold);
 		if tex and F.tex ~= tex then
 			F.arrow:SetTexture(tex);
+			F.arrow.vr = nil; -- (its colour sent again on a new image)
 			F.tex, F.k = tex, nil;
 		end
 		local want = LW.ScreenAngle and LW.ScreenAngle(hero.x, hero.y, hero.z, e.x, e.y, e.z);
@@ -497,14 +507,14 @@ local function UpdateOne(F, cfg, hero, elapsed)
 			local n = LW.POINTER_FRAMES or 64;
 			ShowFrame(F, floor((F.phi % (2 * PI)) / (2 * PI) * n + 0.5) % n);
 		end
-		F.arrow:SetVertexColor(c[1], c[2], c[3], 1);
+		Shade(F.arrow, c[1], c[2], c[3], 1);
 	end
 	if cfg.chestLabel then
-		F.label:SetText(name);
-		F.label:SetTextColor(c[1], c[2], c[3], 1);
-		F.label:Show();
+		Say(F.label, name);
+		Tint(F.label, c[1], c[2], c[3], 1);
+		SeenOn(F.label, true);
 	else
-		F.label:Hide();
+		SeenOn(F.label, false);
 	end
 	local text, tc = nil, c;
 	if timerWanted and left then
@@ -519,21 +529,20 @@ local function UpdateOne(F, cfg, hero, elapsed)
 		end
 	end
 	if text then
-		F.time:SetText(text);
-		F.time:SetTextColor(tc[1], tc[2], tc[3], 1);
-		F.time:Show();
+		Say(F.time, text);
+		Tint(F.time, tc[1], tc[2], tc[3], 1);
+		SeenOn(F.time, true);
 	else
-		F.time:SetText("");
-		F.time:Hide();
+		Say(F.time, "");
+		SeenOn(F.time, false);
 	end
 	if cfg.chestDist and d then
-		F.dist:SetText(string.format("%d yd", floor(d + 0.5)));
-		F.dist:Show();
+		LW.SayYards(F.dist, floor(d + 0.5));
+		SeenOn(F.dist, true);
 	else
-		F.dist:Hide();
+		SeenOn(F.dist, false);
 	end
-	F:SetAlpha(cfg.chestAlpha or 1);
-	F:EnableMouse(not cfg.chestLocked);
+	LW.Look(F, cfg.chestAlpha or 1, not cfg.chestLocked);
 	if not F:IsShown() then
 		F:Show();
 	end

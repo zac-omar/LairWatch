@@ -72,6 +72,8 @@ local tally = {};       -- entry -> count of new ones near a death
 local firstSeen = {};   -- entry -> "death" when its first sighting this session was by a fresh death, else "elsewhere"
 local readAt = nil;
 local list = {};        -- the orbs now: { x, y, z, h }
+local creatures = {};   -- Read's working rows, one per creature, used again each read
+local oldSeen = {};     -- the read before last's `seen`, emptied and used for the next
 local orbsAt = {};      -- guid -> { x, y } of each orb at the last read
 OB.list = list;
 
@@ -90,12 +92,15 @@ function OB.Read()
 	for i = getn(list), 1, -1 do
 		list[i] = nil;
 	end
-	local units = type(AZS_WorldUnits) == "function" and AZS_WorldUnits(0);
+	local units = LW.WorldUnits();
 	if type(units) ~= "table" then
 		return list;
 	end
 	local known = Known();
-	local nowSeen, nowElites = {}, {};
+	local nowSeen, nowElites = oldSeen, {};
+	for k in pairs(nowSeen) do
+		nowSeen[k] = nil;
+	end
 	-- deaths older than a few seconds no longer teach anything
 	for i = getn(deaths), 1, -1 do
 		if now - deaths[i].at > OB.SOON then
@@ -104,7 +109,7 @@ function OB.Read()
 	end
 	-- the creatures now, and the elites gone since the last read (died there, or out of the list's
 	-- reach): first, so orbs that came in the same read as their elite's death are by it
-	local creatures = {};
+	local nc = 0;
 	for i = 1, getn(units) do
 		local u = units[i];
 		local x, y, z = type(u) == "table" and tonumber(u.x), type(u) == "table" and tonumber(u.y), type(u) == "table" and tonumber(u.z);
@@ -118,7 +123,13 @@ function OB.Read()
 				elseif rank >= 1 and u.alive == false and elites[u.guid] then
 					table.insert(deaths, { x = x, y = y, z = z, at = now });
 				end
-				table.insert(creatures, { u = u, x = x, y = y, z = z, rank = rank, entry = tonumber(u.entry) or gEntry });
+				nc = nc + 1;
+				local c = creatures[nc];
+				if not c then
+					c = {};
+					creatures[nc] = c;
+				end
+				c.u, c.x, c.y, c.z, c.rank, c.entry = u, x, y, z, rank, tonumber(u.entry) or gEntry;
 			end
 		end
 	end
@@ -127,8 +138,10 @@ function OB.Read()
 			table.insert(deaths, { x = e.x, y = e.y, z = e.z, at = now });
 		end
 	end
-	for _, c in ipairs(creatures) do
+	for i = 1, nc do
+		local c = creatures[i];
 		local u, x, y, z, rank, entry = c.u, c.x, c.y, c.z, c.rank, c.entry;
+		c.u = nil; -- (not kept past this read)
 		local name = u.name;
 		local orb = (name and NAMES[name]) or (entry and known[entry]);
 		if name and NAMES[name] and entry then
@@ -146,9 +159,9 @@ function OB.Read()
 				end
 			end
 			firstSeen[entry] = firstSeen[entry] or (near and "death" or "elsewhere");
-			local plates = LairWatchDB and LairWatchDB.dps and LairWatchDB.dps.plateNames;
-			local plated = plates and plates[tostring(entry)] and not NAMES[plates[tostring(entry)]];
-			if near and firstSeen[entry] == "death" and not plated then
+			local plates = near and LairWatchDB and LairWatchDB.dps and LairWatchDB.dps.plateNames;
+			local plate = plates and plates[tostring(entry)];
+			if near and firstSeen[entry] == "death" and not (plate and not NAMES[plate]) then
 				tally[entry] = (tally[entry] or 0) + 1;
 				if tally[entry] >= OB.LEARN_AT then
 					known[entry] = true;
@@ -186,6 +199,7 @@ function OB.Read()
 		OB.pickedAt = now;
 	end
 	orbsAt = nowOrbs;
+	oldSeen = seen;
 	seen, elites = nowSeen, nowElites;
 	seen.ready = true;
 	return list;

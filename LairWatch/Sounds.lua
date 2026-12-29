@@ -49,9 +49,7 @@ local function DB()
 end
 SND.DB = DB;
 
-local function Norm(s)
-	return string.lower((string.gsub(tostring(s or ""), "[^%w]", "")));
-end
+local Norm = LW.Norm;
 
 local function Trim(s)
 	return (string.gsub(tostring(s or ""), "^%s*(.-)%s*$", "%1"));
@@ -235,8 +233,8 @@ local function ReadFeed(now)
 		return;
 	end
 	for _ = 1, 4 do
-		local ok, r = pcall(AZS_GetCombatTextEvents, cursor, 256);
-		if not ok or type(r) ~= "table" then
+		local r = LW.HitsAfter(cursor);
+		if not r then
 			return;
 		end
 		if r.cursor ~= nil then

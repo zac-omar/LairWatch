@@ -9,6 +9,7 @@
 
 LairWatch = LairWatch or {};
 local LW = LairWatch;
+local Say, Tint, Shade, SeenOn = LW.Say, LW.Tint, LW.Shade, LW.Seen; -- (Draw.lua: only what changed is sent)
 local sqrt, floor, min, max, abs, sin, cos, atan2 = math.sqrt, math.floor, math.min, math.max, math.abs, math.sin,
 	math.cos, math.atan2;
 local PI = math.pi;
@@ -40,6 +41,7 @@ local function SetStyle(style)
 	local tex = TEXTURES[style] or TEXTURES.gold;
 	if P.tex ~= tex then
 		P.arrow:SetTexture(tex);
+		P.arrow.vr = nil; -- (its colour sent again on a new image)
 		P.tex = tex;
 		P.k = nil;   -- set the frame's coordinates again on the new sheet
 	end
@@ -99,10 +101,12 @@ end
 LW.ScreenAngle = ScreenAngle;
 LW.POINTER_FRAMES, LW.POINTER_GRID = FRAMES, GRID;
 
--- The nearest guardian the settings let it point at: its place, name and whether it's awake.
+-- The nearest guardian the settings let it point at: its place, name and whether it's awake (one
+-- table, filled again each time).
+local target = {};
 local function Nearest(cfg, hx, hy, now)
 	local S = LW.state;
-	local best, bd;
+	local best, bx, by, bz, bd;
 	for _, index in ipairs(S.order) do
 		local rec = S.lairs[index];
 		if rec then
@@ -115,12 +119,17 @@ local function Nearest(cfg, hx, hy, now)
 			if x and y then
 				local d = Dist(hx, hy, x, y);
 				if not bd or d < bd then
-					best, bd = { x = x, y = y, z = z or 0, name = rec.name, awake = rec.state == "awake" }, d;
+					best, bx, by, bz, bd = rec, x, y, z, d;
 				end
 			end
 		end
 	end
-	return best, bd;
+	if not best then
+		return nil;
+	end
+	local t = target;
+	t.x, t.y, t.z, t.name, t.awake = bx, by, bz or 0, best.name, best.state == "awake";
+	return t, bd;
 end
 LW.PointerTarget = Nearest;
 
@@ -178,7 +187,7 @@ function LW.PlaceTimer()
 	end
 end
 
-local lastText;
+local lastSecs;
 local function UpdateTimer(cfg, pointerShown)
 	local want = cfg and cfg.enabled and cfg.nextTimer and LW.Active and LW.Active()
 		and (cfg.nextTimerWhen == "hidden" and not pointerShown or not cfg.pointer);
@@ -194,28 +203,22 @@ local function UpdateTimer(cfg, pointerShown)
 	end
 	LayTimer(cfg);
 	local secs = floor(left + 0.5);
-	local text = secs >= 60 and string.format("%d:%02d", floor(secs / 60), secs % 60) or string.format("%d", secs);
-	if text ~= lastText then
-		T.time:SetText(text);
-		lastText = text;
+	if secs ~= lastSecs then
+		T.time:SetText(secs >= 60 and string.format("%d:%02d", floor(secs / 60), secs % 60) or string.format("%d", secs));
+		lastSecs = secs;
 	end
 	local soon = (cfg.nextTimerSoon or 0) > 0 and left <= cfg.nextTimerSoon;
 	local c = soon and LW.COLOR.timerSoon or LW.COLOR.timer or { 1, 0.85, 0.45 };
-	T.time:SetTextColor(c[1], c[2], c[3], 1);
+	Tint(T.time, c[1], c[2], c[3], 1);
 	if cfg.nextTimerName then
-		T.name:SetText(rec.name or "Next lair");
-		T.name:SetTextColor(c[1], c[2], c[3], 1);
-		T.name:Show();
+		Say(T.name, rec.name or "Next lair");
+		Tint(T.name, c[1], c[2], c[3], 1);
+		SeenOn(T.name, true);
 	else
-		T.name:Hide();
+		SeenOn(T.name, false);
 	end
-	if cfg.nextTimerLabel then
-		T.label:Show();
-	else
-		T.label:Hide();
-	end
-	T:SetAlpha(cfg.nextTimerAlpha or 1);
-	T:EnableMouse(not cfg.nextTimerLocked);
+	SeenOn(T.label, cfg.nextTimerLabel);
+	LW.Look(T, cfg.nextTimerAlpha or 1, not cfg.nextTimerLocked);
 	if not T:IsShown() then
 		T:Show();
 	end
@@ -285,7 +288,7 @@ local function Pointer(elapsed)
 		P.size = size;
 	end
 	local c = LW.COLOR.pointer or { 1, 1, 1 };
-	P.arrow:SetVertexColor(c[1], c[2], c[3], 1);
+	Shade(P.arrow, c[1], c[2], c[3], 1);
 	local bob = cfg.pointerBob and sin(now * 2.6) * size * 0.04 or 0;
 	if P.bob == nil or abs(P.bob - bob) > 0.2 then
 		P.arrow:ClearAllPoints();
@@ -297,11 +300,11 @@ local function Pointer(elapsed)
 	-- when the name is off)
 	if cfg.pointerName then
 		local col = t.awake and LW.COLOR.awake or LW.COLOR.asleep;
-		P.name:SetText((t.name or "Guardian") .. (t.awake and " (awake)" or ""));
-		P.name:SetTextColor(col[1], col[2], col[3], 1);
-		P.name:Show();
+		Say(P.name, t.awake and (t.name or "Guardian") .. " (awake)" or t.name or "Guardian");
+		Tint(P.name, col[1], col[2], col[3], 1);
+		SeenOn(P.name, true);
 	else
-		P.name:Hide();
+		SeenOn(P.name, false);
 	end
 	if cfg.pointerDist then
 		local under = cfg.pointerName and "name" or "arrow";
@@ -314,13 +317,12 @@ local function Pointer(elapsed)
 			end
 			P.distUnder = under;
 		end
-		P.dist:SetText(string.format("%d yd", floor(d + 0.5)));
-		P.dist:Show();
+		LW.SayYards(P.dist, floor(d + 0.5));
+		SeenOn(P.dist, true);
 	else
-		P.dist:Hide();
+		SeenOn(P.dist, false);
 	end
-	P:SetAlpha(cfg.pointerAlpha or 1);
-	P:EnableMouse(not cfg.pointerLocked);
+	LW.Look(P, cfg.pointerAlpha or 1, not cfg.pointerLocked);
 	if not P:IsShown() then
 		P:Show();
 	end

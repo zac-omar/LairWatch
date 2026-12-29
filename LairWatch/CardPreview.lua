@@ -809,10 +809,21 @@ function CP.Shown(kind, cfg)
 	local k = CP.KIND_KEY[kind];
 	return not k or cfg[k] ~= false;
 end
+-- (the same words given back while nothing in them changed: it's asked for every card, every frame)
+local sigOf, sigText = {}, nil;
 local function Sig(cfg)
-	return tostring(cfg.cardCooldown) .. tostring(cfg.cardRoom) .. tostring(cfg.cardSize) .. tostring(cfg.cardDuration)
+	local o = sigOf;
+	if sigText and o[1] == cfg.cardCooldown and o[2] == cfg.cardRoom and o[3] == cfg.cardSize and o[4] == cfg.cardDuration
+		and o[5] == cfg.cardTargets and o[6] == cfg.cardDamage and o[7] == cfg.cardBoosts and o[8] == cfg.cardJewelry
+		and o[9] == cfg.cardJewelryLines and o[10] == cfg.cardUnchanged then
+		return sigText;
+	end
+	o[1], o[2], o[3], o[4], o[5] = cfg.cardCooldown, cfg.cardRoom, cfg.cardSize, cfg.cardDuration, cfg.cardTargets;
+	o[6], o[7], o[8], o[9], o[10] = cfg.cardDamage, cfg.cardBoosts, cfg.cardJewelry, cfg.cardJewelryLines, cfg.cardUnchanged;
+	sigText = tostring(cfg.cardCooldown) .. tostring(cfg.cardRoom) .. tostring(cfg.cardSize) .. tostring(cfg.cardDuration)
 		.. tostring(cfg.cardTargets) .. tostring(cfg.cardDamage) .. tostring(cfg.cardBoosts) .. tostring(cfg.cardJewelry)
 		.. tostring(cfg.cardJewelryLines) .. tostring(cfg.cardUnchanged);
+	return sigText;
 end
 CP.Sig = Sig;
 
@@ -1196,16 +1207,38 @@ CP.cache = cache;
 local written, base = {}, {};
 CP.written = written;
 
+local handOf, handText = {}, nil; -- (what the last one was made of: made again only when one of them changes)
 local function Signature()
 	local hand = AZS_CARDS;
 	local tips = type(hand) == "table" and hand.tips;
+	local o = handOf;
+	local same = handText and o.hand == hand and o.spells == AZS_SPELLS and o.stats == AZS_RUNSTATS and o.tips == AZS_SPELLTIPS
+		and o.gear == AZS_GEAR and o.has == (type(tips) == "table");
+	if same and o.has then
+		for i = 1, CP.MAX_CARDS do
+			if o[i] ~= (tips[i] and string.len(tips[i]) or 0) then
+				same = false;
+				break;
+			end
+		end
+	end
+	if same then
+		return handText;
+	end
+	o.hand, o.spells, o.stats, o.tips, o.gear, o.has = hand, AZS_SPELLS, AZS_RUNSTATS, AZS_SPELLTIPS, AZS_GEAR, type(tips) == "table";
+	if o.has then
+		for i = 1, CP.MAX_CARDS do
+			o[i] = tips[i] and string.len(tips[i]) or 0;
+		end
+	end
 	local t = "";
 	if type(tips) == "table" then
 		for i = 1, CP.MAX_CARDS do
 			t = t .. "|" .. tostring(tips[i] and string.len(tips[i]) or 0);
 		end
 	end
-	return tostring(hand) .. tostring(AZS_SPELLS) .. tostring(AZS_RUNSTATS) .. tostring(AZS_SPELLTIPS) .. tostring(AZS_GEAR) .. t;
+	handText = tostring(hand) .. tostring(AZS_SPELLS) .. tostring(AZS_RUNSTATS) .. tostring(AZS_SPELLTIPS) .. tostring(AZS_GEAR) .. t;
+	return handText;
 end
 
 function CP.Models()

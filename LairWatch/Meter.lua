@@ -20,6 +20,7 @@ LW.meter = ME;
 
 local floor, max, min, abs = math.floor, math.max, math.min, math.abs;
 local getn = table.getn;
+local Say, Tint, Shade, SeenOn = LW.Say, LW.Tint, LW.Shade, LW.Seen; -- (Draw.lua: only what changed is sent)
 
 local TABS = { "damage", "bosses", "healing", "taken", "overkill" };
 local TAB_LABEL = { damage = "Damage", bosses = "Bosses", healing = "Healing", taken = "Taken", overkill = "Overkill" };
@@ -94,6 +95,7 @@ local function Secs(r)
 end
 
 -- Casts of a skill: the client's own event for your spells, the combat log's for a pet's.
+local castOf, castSpell = nil, {};
 local function Casts(r, name)
 	local u = r.ucasts and r.ucasts["player|" .. tostring(name)];
 	if u then
@@ -101,10 +103,19 @@ local function Casts(r, name)
 	end
 	local by = r.probe and r.probe.by;
 	if by then
+		-- (each of its keys read once and kept, a run's list at a time: every skill asks for all of them)
+		if castOf ~= by then
+			castOf, castSpell = by, {};
+		end
 		local n = 0;
 		for k, e in pairs(by) do
-			local kind, _, spell = string.match(k, "^(%a+)|(.-)|(.-)|");
-			if kind == "cast" and spell == name then
+			local of = castSpell[k];
+			if of == nil then
+				local kind, _, spell = string.match(k, "^(%a+)|(.-)|(.-)|");
+				of = kind == "cast" and spell or false;
+				castSpell[k] = of;
+			end
+			if of and of == name then
 				n = n + (e.n or 0);
 			end
 		end
@@ -1143,12 +1154,12 @@ function ME.Update()
 	local r, live = ME.Run();
 	local head, lines = ME.Lines(tab, r, live);
 	ME.head, ME.lines, ME.tab = head, lines, tab;
-	win.head:SetText(head);
+	Say(win.head, head);
 	for t, b in pairs(win.tabs) do
 		if t == tab then
-			b.text:SetTextColor(1, 0.82, 0);
+			Tint(b.text, 1, 0.82, 0);
 		else
-			b.text:SetTextColor(0.6, 0.6, 0.6);
+			Tint(b.text, 0.6, 0.6, 0.6);
 		end
 	end
 	local rows = Rows();
@@ -1162,18 +1173,12 @@ function ME.Update()
 		local line = lines[i + ME.scroll];
 		if line then
 			row.line = line;
-			row.left:SetText(line.name);
-			row.right:SetText(line.right);
+			Say(row.left, line.name);
+			Say(row.right, line.right);
 			local c = line.color or COL.plain;
-			row.bar:SetVertexColor(c[1], c[2], c[3], 0.85);
-			row.bar:SetWidth(max(1, (Width() - 14) * max(0, min(1, line.frac or 0))));
-			if (line.frac or 0) > 0 then
-				row.bar:Show();
-			else
-				row.bar:Hide();
-			end
-			row.left:Show();
-			row.right:Show();
+			Shade(row.bar, c[1], c[2], c[3], 0.85);
+			row.bar:SetWidth(max(1, (width - 14) * max(0, min(1, line.frac or 0))));
+			SeenOn(row.bar, (line.frac or 0) > 0);
 			row:Show();
 		else
 			row.line = nil;

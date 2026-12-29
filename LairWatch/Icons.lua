@@ -18,6 +18,7 @@ LairWatch = LairWatch or {};
 local LW = LairWatch;
 local IC = {};
 LW.icons = IC;
+local Say, Tint, Shade, SeenOn, Pin = LW.Say, LW.Tint, LW.Shade, LW.Seen, LW.Pin; -- (Draw.lua: only what changed is sent)
 
 local floor, ceil, max, min, abs = math.floor, math.ceil, math.max, math.min, math.abs;
 local getn = table.getn;
@@ -172,13 +173,20 @@ end
 
 -- The numbers a racial's text names: its cooldown ("every N sec", "(N sec cooldown)") and how long
 -- it lasts ("for N sec", "N sec of immunity", "over N sec").
+-- (each text read once and kept)
+local parsed = {};
 local function ParseEffect(text)
 	text = tostring(text or "");
+	local p = parsed[text];
+	if p then
+		return p.cd, p.dur, p.every;
+	end
 	local every = tonumber(string.match(text, "every ([%d%.]+) sec"));
 	local cd = tonumber(string.match(text, "%(([%d%.]+) sec cooldown%)"));
 	local dur = tonumber(string.match(text, "for ([%d%.]+) sec"))
 		or tonumber(string.match(text, "([%d%.]+) sec of"))
 		or tonumber(string.match(text, "over ([%d%.]+) sec"));
+	parsed[text] = { cd = every or cd, dur = dur, every = every ~= nil };
 	return every or cd, dur, every ~= nil;
 end
 IC.ParseEffect = ParseEffect;
@@ -487,11 +495,10 @@ function IC.Place(i)
 end
 
 local function Lay(f, ic)
-	local key = ic.size .. ":" .. ic.textSize .. ":" .. ic.textAt .. ":" .. tostring(ic.border) .. ":" .. tostring(ic.label);
-	if f.laid == key then
+	if f.laid and f.laidSize == ic.size and f.laidText == ic.textSize and f.laidAt == ic.textAt and f.laidBorder == ic.border then
 		return;
 	end
-	f.laid = key;
+	f.laid, f.laidSize, f.laidText, f.laidAt, f.laidBorder = true, ic.size, ic.textSize, ic.textAt, ic.border;
 	local s = max(12, min(160, ic.size));
 	f:SetWidth(s);
 	f:SetHeight(s);
@@ -578,25 +585,27 @@ local function Show(i, ic, now, cfg)
 		f.icon:SetDesaturated(grey and true or false);
 		f.grey = grey;
 	end
-	f:SetAlpha((showCd and cooling) and ic.alpha * ic.waitAlpha or ic.alpha);
+	LW.Look(f, (showCd and cooling) and ic.alpha * ic.waitAlpha or ic.alpha, not cfg.iconsLocked);
 	-- the shade: covering what is left of the cooldown, from the top
 	if showCd and cooling and ic.sweep and cdMax and cdMax > 0 then
 		local h = max(1, f.inner * min(1, cdLeft / cdMax));
-		f.shade:ClearAllPoints();
-		f.shade:SetPoint("TOPLEFT", f, "TOPLEFT", f.edge, -f.edge);
-		f.shade:SetWidth(f.inner);
+		Pin(f.shade, "TOPLEFT", f, "TOPLEFT", f.edge, -f.edge);
+		if f.shadeW ~= f.inner then
+			f.shade:SetWidth(f.inner);
+			f.shadeW = f.inner;
+		end
 		f.shade:SetHeight(h);
-		f.shade:Show();
+		SeenOn(f.shade, true);
 	else
-		f.shade:Hide();
+		SeenOn(f.shade, false);
 	end
 	-- the border: lit while it's up
 	if ic.border then
 		local c = (showDur and active and ic.activeGlow) and ic.glowColor or ic.borderColor;
-		f.border:SetVertexColor(c[1], c[2], c[3], 1);
-		f.border:Show();
+		Shade(f.border, c[1], c[2], c[3], 1);
+		SeenOn(f.border, true);
 	else
-		f.border:Hide();
+		SeenOn(f.border, false);
 	end
 	-- the texts: the duration while it's up, else the cooldown; with both, the cooldown small in the corner
 	local main, mainC, small;
@@ -609,44 +618,43 @@ local function Show(i, ic, now, cfg)
 		main, mainC = Seconds(cdLeft, ic.decimals), ic.cdColor;
 	end
 	if main then
-		f.text:SetText(main);
-		f.text:SetTextColor(mainC[1], mainC[2], mainC[3], 1);
-		f.text:Show();
+		Say(f.text, main);
+		Tint(f.text, mainC[1], mainC[2], mainC[3], 1);
+		SeenOn(f.text, true);
 	else
-		f.text:Hide();
+		SeenOn(f.text, false);
 	end
 	if small then
-		f.small:SetText(small);
-		f.small:SetTextColor(ic.cdColor[1], ic.cdColor[2], ic.cdColor[3], 1);
-		f.small:Show();
+		Say(f.small, small);
+		Tint(f.small, ic.cdColor[1], ic.cdColor[2], ic.cdColor[3], 1);
+		SeenOn(f.small, true);
 	else
-		f.small:Hide();
+		SeenOn(f.small, false);
 	end
 	-- the duration's bar
 	if showDur and active and ic.durBar and durMax and durMax > 0 then
-		f.barBg:Show();
+		SeenOn(f.barBg, true);
 		f.bar:SetWidth(max(1, ic.size * min(1, durLeft / durMax)));
-		f.bar:SetVertexColor(ic.barColor[1], ic.barColor[2], ic.barColor[3], 1);
-		f.bar:Show();
+		Shade(f.bar, ic.barColor[1], ic.barColor[2], ic.barColor[3], 1);
+		SeenOn(f.bar, true);
 	else
-		f.barBg:Hide();
-		f.bar:Hide();
+		SeenOn(f.barBg, false);
+		SeenOn(f.bar, false);
 	end
 	-- the flash off cooldown
 	if ic.readyFlash and f.flashAt and now - f.flashAt < 0.6 then
 		local a = 0.7 * (1 - (now - f.flashAt) / 0.6);
-		f.flash:SetVertexColor(ic.glowColor[1], ic.glowColor[2], ic.glowColor[3], a);
-		f.flash:Show();
+		Shade(f.flash, ic.glowColor[1], ic.glowColor[2], ic.glowColor[3], a);
+		SeenOn(f.flash, true);
 	else
-		f.flash:Hide();
+		SeenOn(f.flash, false);
 	end
 	if ic.label then
-		f.name:SetText(ic.name or ic.key or "");
-		f.name:Show();
+		Say(f.name, ic.name or ic.key or "");
+		SeenOn(f.name, true);
 	else
-		f.name:Hide();
+		SeenOn(f.name, false);
 	end
-	f:EnableMouse(not cfg.iconsLocked);
 	if not f:IsShown() then
 		f:Show();
 	end

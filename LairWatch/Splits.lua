@@ -12,6 +12,7 @@ LW.splits = SP;
 
 local floor, max, min = math.floor, math.max, math.min;
 local getn = table.getn;
+local Say, Shade, SeenOn = LW.Say, LW.Shade, LW.Seen; -- (Draw.lua: only what changed is sent)
 
 local function Cfg()
 	return LW.Settings and LW.Settings() or {};
@@ -311,26 +312,17 @@ function SP.Update()
 	lines = lines or {};
 	SP.head, SP.lines, SP.next, SP.tally = head, lines, nxt, tally;
 	local tt = cfg.splitsPortals ~= false and SP.TallyText(tally) or "";
-	win.portals:SetText(tt);
-	if tt ~= "" then
-		win.portals:Show();
-		win.portalsHit:Show();
-	else
-		win.portals:Hide();
-		win.portalsHit:Hide();
-	end
+	Say(win.portals, tt);
+	SeenOn(win.portals, tt ~= "");
+	SeenOn(win.portalsHit, tt ~= "");
 	local rows = Rows();
 	local width = Width();
-	win.next:SetText(nxt or "");
-	if nxt then
-		win.next:Show();
-	else
-		win.next:Hide();
-	end
+	Say(win.next, nxt or "");
+	SeenOn(win.next, nxt);
 	-- the heading takes what's left of the line (cut short with "..." if need be)
 	local nw = nxt and (win.next:GetStringWidth() or 0) + 8 or 0;
 	win.head:SetWidth(max(40, width - 16 - nw));
-	win.head:SetText(head);
+	Say(win.head, head);
 	win:SetWidth(width);
 	win:SetScale(max(0.5, min(2, tonumber(cfg.splitsScale) or 1)));
 	SP.scroll = min(SP.scroll, max(0, getn(lines) - rows));
@@ -341,18 +333,12 @@ function SP.Update()
 		local line = lines[i + SP.scroll];
 		if line then
 			row.line = line;
-			row.left:SetText(line.name);
-			row.right:SetText(line.right);
+			Say(row.left, line.name);
+			Say(row.right, line.right);
 			local c = line.color or COL.plain;
-			row.bar:SetVertexColor(c[1], c[2], c[3], 0.85);
+			Shade(row.bar, c[1], c[2], c[3], 0.85);
 			row.bar:SetWidth(max(1, (width - 14) * max(0, min(1, line.frac or 0))));
-			if (line.frac or 0) > 0 then
-				row.bar:Show();
-			else
-				row.bar:Hide();
-			end
-			row.left:Show();
-			row.right:Show();
+			SeenOn(row.bar, (line.frac or 0) > 0);
 			row:Show();
 		else
 			row.line = nil;

@@ -541,28 +541,37 @@ local function Proj(x, y, z)
 	end
 	-- units per yard here: the farther of a yard along x and a yard along y
 	local per = 0;
-	for _, d in ipairs({ { 1, 0 }, { 0, 1 } }) do
-		local ax, ay = AZS_ProjectWorldPoint(x + d[1], y + d[2], z);
-		if ax and ay then
-			local e = sqrt((ax - sx) * (ax - sx) + (ay - sy) * (ay - sy));
-			if e > per then
-				per = e;
-			end
-		end
+	local ax, ay = AZS_ProjectWorldPoint(x + 1, y, z);
+	if ax and ay then
+		per = max(per, sqrt((ax - sx) * (ax - sx) + (ay - sy) * (ay - sy)));
+	end
+	ax, ay = AZS_ProjectWorldPoint(x, y + 1, z);
+	if ax and ay then
+		per = max(per, sqrt((ax - sx) * (ax - sx) + (ay - sy) * (ay - sy)));
 	end
 	return sx, sy, max(per, 2);
 end
 FF.Proj = Proj;
+-- (its points and its colour, kept from one shaft to the next)
+local pts, ptRows, glow = {}, {}, {};
 function FF.Shaft(D, x, y, z, half, c, alpha, now)
-	local pts = {};
 	for k = 0, FF.PIECES do
 		local f = k / FF.PIECES;
 		-- higher pieces closer together near the foot, where it's brightest
 		local h = FF.BEAM * f * f * 0.6 + FF.BEAM * f * 0.4;
 		local sx, sy, scale = Proj(x, y, z + h);
-		pts[k] = sx and { sx, sy, scale, f } or false;
+		local p = false;
+		if sx then
+			p = ptRows[k];
+			if not p then
+				p = {};
+				ptRows[k] = p;
+			end
+			p[1], p[2], p[3], p[4] = sx, sy, scale, f;
+		end
+		pts[k] = p;
 	end
-	local glow = { c[1] * 0.6 + 0.4, c[2] * 0.6 + 0.4, c[3] * 0.6 + 0.4 };
+	glow[1], glow[2], glow[3] = c[1] * 0.6 + 0.4, c[2] * 0.6 + 0.4, c[3] * 0.6 + 0.4;
 	for k = 0, FF.PIECES - 1 do
 		local p0, p1 = pts[k], pts[k + 1];
 		if p0 and p1 then

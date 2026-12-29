@@ -23,6 +23,7 @@ LairWatch = LairWatch or {};
 local LW = LairWatch;
 local B = { icons = {}, parked = {}, groups = {}, buffMax = {}, names = {}, test = nil, shown = {} };
 LW.heroBar = B;
+local Say, Tint, SeenOn, Pin = LW.Say, LW.Tint, LW.Seen, LW.Pin; -- (Draw.lua: only what changed is sent)
 
 local floor, max, min, abs = math.floor, math.max, math.min, math.abs;
 local function getglobal(name)
@@ -400,10 +401,11 @@ end
 
 local f;          -- the bar's frame
 local P = {};     -- its textures and texts by name
+local layers, tops = {}, {}; -- the shield's three layers and their top lines
 
 local function Font(fs, size)
-	local path = GameFontHighlightSmall and GameFontHighlightSmall.GetFont and GameFontHighlightSmall:GetFont() or FONT;
 	if fs.size ~= size then
+		local path = GameFontHighlightSmall and GameFontHighlightSmall.GetFont and GameFontHighlightSmall:GetFont() or FONT;
 		fs:SetFont(path, size, "OUTLINE");
 		fs.size = size;
 	end
@@ -570,6 +572,7 @@ local function Make()
 	for k = 1, 3 do
 		P["shield" .. k] = Tex("OVERLAY", SOLID);
 		P["shieldTop" .. k] = Tex("OVERLAY", SOLID);
+		layers[k], tops[k] = P["shield" .. k], P["shieldTop" .. k];
 	end
 	P.front = Tex("OVERLAY", SOLID);
 	P.frontGlow = Tex("OVERLAY", GLOW, "ADD");
@@ -682,6 +685,7 @@ local function ShieldIn(line, pats, own)
 end
 B.ShieldIn = ShieldIn;
 
+local SHIELD_PATS, SHIELD_OWN_PATS = { SHIELD_PAT }, { SHIELD_OWN_PAT };
 -- Your whole shield and the least time left on a shield buff (nil when none says), so a shield
 -- running out can be told from one broken by a hit. The game's own number first (AZS_RUN.sh), else
 -- every shield buff's own amount added up, or the game's whole pool where a tooltip gives it.
@@ -695,7 +699,7 @@ local function ReadShield()
 		return 0, nil;
 	end
 	local soonest;
-	local pats, own = { SHIELD_PAT }, { SHIELD_OWN_PAT };
+	local pats, own = SHIELD_PATS, SHIELD_OWN_PATS;
 	local sum, pool = 0, nil;
 	local now = GetTime();
 	for i = 1, 40 do
@@ -887,50 +891,52 @@ B.Text = Text;
 -- Each stretch of the bar shows only the topmost layer there (an overshield takes over the colour
 -- where it reaches), as light glass over your health with a bright top line, the higher layers a
 -- little stronger.
+local LC = {}; -- the shield's edge colour (filled anew each time)
 local function Shields(s, frac, W, y, h, now, a)
-	local colors = { s.shield1, s.shield2, s.shield3 };
 	local energy = s.shieldLook == "energy";
 	local breath = energy and (0.9 + 0.1 * math.sin(now * 3.1)) or 1;
 	local hit = 0;
 	if s.shieldFx and B.hitAt and now - B.hitAt < 0.25 then
 		hit = 1 - (now - B.hitAt) / 0.25;
 	end
-	local parts = {};
-	for k = 1, 3 do
-		parts[k] = max(0, min(1, frac - (k - 1)));
-	end
+	-- how full each layer is
+	local part1, part2, part3 = max(0, min(1, frac)), max(0, min(1, frac - 1)), max(0, min(1, frac - 2));
 	-- from the bar's right end instead (shieldFrom "right"): the same, mirrored
 	local right = s.shieldFrom == "right";
-	local function X(x, w)
-		if right then
-			return W - x - w;
-		end
-		return x;
-	end
 	local top, topC = 0, nil;
 	for k = 1, 3 do
-		local c = colors[k];
-		local x0, x1 = W * (parts[k + 1] or 0), W * parts[k];
+		local c, part, over = s.shield1, part1, part2;
+		if k == 2 then
+			c, part, over = s.shield2, part2, part3;
+		elseif k == 3 then
+			c, part, over = s.shield3, part3, 0;
+		end
+		local x0, x1 = W * over, W * part;
+		local w = x1 - x0;
+		local x = right and (W - x0 - w) or x0;
 		local body = s.shieldAlpha * (energy and (0.34 + 0.1 * (k - 1)) or (0.55 + 0.08 * (k - 1))) * breath + hit * 0.3;
-		Put(P["shield" .. k], X(x0, x1 - x0), y, x1 - x0, h, c[1], c[2], c[3], a * body);
+		Put(layers[k], x, y, w, h, c[1], c[2], c[3], a * body);
 		if energy then
 			local lh = max(1, h * 0.14);
-			Put(P["shieldTop" .. k], X(x0, x1 - x0), y + h - lh, x1 - x0, lh, c[1], c[2], c[3], a * min(1, s.shieldAlpha + 0.25));
+			Put(tops[k], x, y + h - lh, w, lh, c[1], c[2], c[3], a * min(1, s.shieldAlpha + 0.25));
 		else
-			Off(P["shieldTop" .. k]);
+			Off(tops[k]);
 		end
-		if parts[k] > 0 then
-			top, topC = W * parts[k], c;
+		if part > 0 then
+			top, topC = W * part, c;
 		end
 	end
 	if energy and top > 0 then
 		-- its front (where it's wearing away): a bright edge with a glow; a light running along it
-		local lc = { 0.6 + 0.4 * topC[1], 0.6 + 0.4 * topC[2], 0.6 + 0.4 * topC[3] };
-		Put(P.front, X(top - 2, 2), y, 2, h, lc[1], lc[2], lc[3], a * (0.9 + 0.1 * hit));
+		local lc = LC;
+		lc[1], lc[2], lc[3] = 0.6 + 0.4 * topC[1], 0.6 + 0.4 * topC[2], 0.6 + 0.4 * topC[3];
+		Put(P.front, right and (W - (top - 2) - 2) or (top - 2), y, 2, h, lc[1], lc[2], lc[3], a * (0.9 + 0.1 * hit));
 		Coords(P.frontGlow, 0, 1, 0, 1);
-		Put(P.frontGlow, X(top - h * 0.9, h * 1.8), y - h * 0.4, h * 1.8, h * 1.8, topC[1], topC[2], topC[3], a * 0.45 * breath);
+		Put(P.frontGlow, right and (W - (top - h * 0.9) - h * 1.8) or (top - h * 0.9), y - h * 0.4, h * 1.8, h * 1.8, topC[1], topC[2], topC[3], a * 0.45 * breath);
 		if s.shieldSheen then
-			Sweep(P.shieldSheen, X(0, W * parts[1]), X(0, W * parts[1]) + W * parts[1], y, h, lc, a * 0.5, now, 2.2, (W * parts[1] + 60) / 0.9);
+			local sw = W * part1;
+			local sx = right and (W - 0 - sw) or 0;
+			Sweep(P.shieldSheen, sx, sx + sw, y, h, lc, a * 0.5, now, 2.2, (sw + 60) / 0.9);
 		else
 			Off(P.shieldSheen);
 		end
@@ -961,11 +967,12 @@ local function Marker(s, W, y, h, now, a)
 		Off(P.shieldTop1);
 	end
 	for k = 2, 3 do
-		Off(P["shield" .. k]);
-		Off(P["shieldTop" .. k]);
+		Off(layers[k]);
+		Off(tops[k]);
 	end
 	-- its inner edge: a bright line; a light running across it
-	local lc = { 0.6 + 0.4 * c[1], 0.6 + 0.4 * c[2], 0.6 + 0.4 * c[3] };
+	local lc = LC;
+	lc[1], lc[2], lc[3] = 0.6 + 0.4 * c[1], 0.6 + 0.4 * c[2], 0.6 + 0.4 * c[3];
 	Put(P.front, x0, y, 2, h, lc[1], lc[2], lc[3], a * (0.9 + 0.1 * hit));
 	Off(P.frontGlow);
 	if energy and s.shieldSheen then
@@ -991,7 +998,7 @@ local function LevelPart(s, H)
 	end
 	local fs = P.levelFs;
 	Font(fs, s.levelSize);
-	fs:SetText(tostring(lv));
+	Say(fs, tostring(lv));
 	local tw = (fs.GetStringWidth and fs:GetStringWidth()) or s.levelSize * 0.6 * string.len(tostring(lv));
 	if not tw or tw <= 0 then
 		tw = s.levelSize * 0.6 * string.len(tostring(lv));
@@ -1006,28 +1013,27 @@ local function Level(s, W, H, y0, a, lw)
 	if not s.level or not lv then
 		Off(P.levelBg);
 		Off(P.levelLine);
-		P.levelFs:Hide();
+		SeenOn(P.levelFs, false);
 		return;
 	end
 	local fs, c = P.levelFs, s.levelRGB;
 	Font(fs, s.levelSize);
-	fs:SetText(tostring(lv));
-	fs:SetTextColor(c[1], c[2], c[3], a);
-	fs:ClearAllPoints();
+	Say(fs, tostring(lv));
+	Tint(fs, c[1], c[2], c[3], a);
 	if s.levelPos == "inside" then
-		fs:SetPoint("LEFT", f, "BOTTOMLEFT", 4, y0 + H / 2);
+		Pin(fs, "LEFT", f, "BOTTOMLEFT", 4, y0 + H / 2);
 		Off(P.levelBg);
 		Off(P.levelLine);
 	elseif s.levelPos == "above" then
-		fs:SetPoint("BOTTOMLEFT", f, "TOPLEFT", 0, 2);
+		Pin(fs, "BOTTOMLEFT", f, "TOPLEFT", 0, 2);
 		Off(P.levelBg);
 		Off(P.levelLine);
 	else
 		Put(P.levelBg, -lw, 0, lw, H + y0, 0, 0, 0, a * max(s.bgAlpha, 0.35));
 		Put(P.levelLine, -1, 0, 1, H + y0, 0.02, 0.02, 0.03, a * 0.9);
-		fs:SetPoint("CENTER", f, "BOTTOMLEFT", -lw / 2, (H + y0) / 2);
+		Pin(fs, "CENTER", f, "BOTTOMLEFT", -lw / 2, (H + y0) / 2);
 	end
-	fs:Show();
+	SeenOn(fs, true);
 end
 
 -- The bell shield (a priest's Mythic set: the game's AZS_RUN.bsh while one stands, AZS_RUN.bsl its
@@ -1063,7 +1069,9 @@ function B.Bell(s, W, y, H, now, a, smx)
 		else
 			Off(P.bellFlash);
 		end
-		B.bellShown = { x = x, w = w };
+		local shown = B.bellShown or {};
+		shown.x, shown.w = x, w;
+		B.bellShown = shown;
 		return;
 	end
 	-- gone: it fades out
@@ -1156,33 +1164,33 @@ end
 B.XPText = XPText;
 
 local function XPOff(Q)
-	if not Q then
+	if not Q or Q.away then
 		return;
 	end
+	Q.away = true; -- (all of it hidden, until PaintXP draws it again)
 	Off(Q.bg); Off(Q.fill); Off(Q.sheen); Off(Q.flash);
 	for i = 1, 19 do Off(Q.ticks[i]); end
 	for k = 1, 4 do Off(Q.edges[k]); end
-	Q.fs:Hide();
-	Q.pend:Hide();
-	Q.rate:Hide();
+	SeenOn(Q.fs, false);
+	SeenOn(Q.pend, false);
+	SeenOn(Q.rate, false);
 end
 B.XPOff = XPOff;
 
 -- A text on the strip at `pos` ("on", "left", "right", "outside", "above", "below").
 local function XPPlace(fs, owner, pos, x, y, xw, xh)
-	fs:ClearAllPoints();
 	if pos == "left" then
-		fs:SetPoint("LEFT", owner, "BOTTOMLEFT", x + 3, y + xh / 2);
+		Pin(fs, "LEFT", owner, "BOTTOMLEFT", x + 3, y + xh / 2);
 	elseif pos == "right" then
-		fs:SetPoint("RIGHT", owner, "BOTTOMLEFT", x + xw - 3, y + xh / 2);
+		Pin(fs, "RIGHT", owner, "BOTTOMLEFT", x + xw - 3, y + xh / 2);
 	elseif pos == "outside" then
-		fs:SetPoint("LEFT", owner, "BOTTOMLEFT", x + xw + 4, y + xh / 2);
+		Pin(fs, "LEFT", owner, "BOTTOMLEFT", x + xw + 4, y + xh / 2);
 	elseif pos == "above" then
-		fs:SetPoint("BOTTOM", owner, "BOTTOMLEFT", x + xw / 2, y + xh + 1);
+		Pin(fs, "BOTTOM", owner, "BOTTOMLEFT", x + xw / 2, y + xh + 1);
 	elseif pos == "below" then
-		fs:SetPoint("TOP", owner, "BOTTOMLEFT", x + xw / 2, y - 2);
+		Pin(fs, "TOP", owner, "BOTTOMLEFT", x + xw / 2, y - 2);
 	else
-		fs:SetPoint("CENTER", owner, "BOTTOMLEFT", x + xw / 2, y + xh / 2);
+		Pin(fs, "CENTER", owner, "BOTTOMLEFT", x + xw / 2, y + xh / 2);
 	end
 end
 
@@ -1195,6 +1203,7 @@ function B.PaintXP(Q, s, now, dt, x, y, xw, xh, a, fr, xp, need, lvl, pending, l
 		B.xpShown, B.xpLvl = nil, nil;
 		return;
 	end
+	Q.away = nil;
 	local owner = Q.owner;
 	-- a level up: the fill starts again from empty, with a flash
 	if (B.xpLvl and lvl and lvl > B.xpLvl) or (B.xpRaw and fr < B.xpRaw - 0.25) then
@@ -1221,11 +1230,17 @@ function B.PaintXP(Q, s, now, dt, x, y, xw, xh, a, fr, xp, need, lvl, pending, l
 		-- from its first colour at the left to the second at the fill's end
 		Put(Q.fill, x, y, fw, xh, 1, 1, 1, 1);
 		local c2 = s.xpRGB2;
-		local e = { c[1] + (c2[1] - c[1]) * shown, c[2] + (c2[2] - c[2]) * shown, c[3] + (c2[3] - c[3]) * shown };
-		local key = string.format("%.3f%.3f%.3f%.3f%.3f%.3f%.2f", c[1], c[2], c[3], e[1], e[2], e[3], a);
-		if Q.fill.ga ~= key then
-			Q.fill:SetGradientAlpha("HORIZONTAL", c[1], c[2], c[3], a, e[1], e[2], e[3], a);
-			Q.fill.ga = key;
+		local c1r, c1g, c1b = c[1], c[2], c[3];
+		local er, eg, eb = c1r + (c2[1] - c1r) * shown, c1g + (c2[2] - c1g) * shown, c1b + (c2[3] - c1b) * shown;
+		-- (exactly as last time, as it is most frames: nothing to look at)
+		local t = Q.fill;
+		if not (t.ga and t.g1 == c1r and t.g2 == c1g and t.g3 == c1b and t.g4 == er and t.g5 == eg and t.g6 == eb and t.g7 == a) then
+			t.g1, t.g2, t.g3, t.g4, t.g5, t.g6, t.g7 = c1r, c1g, c1b, er, eg, eb, a;
+			local key = string.format("%.3f%.3f%.3f%.3f%.3f%.3f%.2f", c1r, c1g, c1b, er, eg, eb, a);
+			if t.ga ~= key then
+				t:SetGradientAlpha("HORIZONTAL", c1r, c1g, c1b, a, er, eg, eb, a);
+				t.ga = key;
+			end
 		end
 	else
 		Q.fill.ga = nil;
@@ -1273,33 +1288,32 @@ function B.PaintXP(Q, s, now, dt, x, y, xw, xh, a, fr, xp, need, lvl, pending, l
 	if text ~= "" then
 		Font(Q.fs, s.xpTextSize);
 		XPPlace(Q.fs, owner, s.xpTextPos, x, y, xw, xh);
-		Q.fs:SetText(text);
-		Q.fs:SetTextColor(tc[1], tc[2], tc[3], a);
-		Q.fs:Show();
+		Say(Q.fs, text);
+		Tint(Q.fs, tc[1], tc[2], tc[3], a);
+		SeenOn(Q.fs, true);
 	else
-		Q.fs:Hide();
+		SeenOn(Q.fs, false);
 	end
 	if apart then
 		Font(Q.rate, s.xpTextSize);
 		XPPlace(Q.rate, owner, s.xpRatePos, x, y, xw, xh);
-		Q.rate:SetText(rate);
-		Q.rate:SetTextColor(tc[1], tc[2], tc[3], a);
-		Q.rate:Show();
+		Say(Q.rate, rate);
+		Tint(Q.rate, tc[1], tc[2], tc[3], a);
+		SeenOn(Q.rate, true);
 	else
-		Q.rate:Hide();
+		SeenOn(Q.rate, false);
 	end
 	-- the level-ups waiting, gold, beside it (on the left past the bar's end), beating gently
 	if s.xpPending and (pending or 0) > 0 then
 		local fs = Q.pend;
 		Font(fs, max(8, s.xpTextSize + 1));
-		fs:ClearAllPoints();
 		-- (past the level part, where that sits at the bar's left end)
-		fs:SetPoint("RIGHT", owner, "BOTTOMLEFT", x - 4 - (x < 1 and (lw or 0) or 0), y + xh / 2);
-		fs:SetText("+" .. pending);
-		fs:SetTextColor(1, 0.82, 0.2, a * (0.75 + 0.25 * math.sin(now * 5)));
-		fs:Show();
+		Pin(fs, "RIGHT", owner, "BOTTOMLEFT", x - 4 - (x < 1 and (lw or 0) or 0), y + xh / 2);
+		Say(fs, "+" .. pending);
+		Tint(fs, 1, 0.82, 0.2, a * (0.75 + 0.25 * math.sin(now * 5)));
+		SeenOn(fs, true);
 	else
-		Q.pend:Hide();
+		SeenOn(Q.pend, false);
 	end
 end
 
@@ -1607,8 +1621,8 @@ function B.Paint(now, dt)
 		Shields(s, B.sh, W, y0, H, now, a);
 	else
 		for k = 1, 3 do
-			Off(P["shield" .. k]);
-			Off(P["shieldTop" .. k]);
+			Off(layers[k]);
+			Off(tops[k]);
 		end
 		Off(P.front);
 		Off(P.frontGlow);
@@ -1642,54 +1656,51 @@ function B.Paint(now, dt)
 	local text = Text(s, hp + (s.textShield and sh or 0), mx);
 	Font(P.text, s.textSize);
 	if text ~= "" then
-		P.text:ClearAllPoints();
 		if s.textPos == "left" then
-			P.text:SetPoint("LEFT", f, "BOTTOMLEFT", 4, y0 + H / 2);
+			Pin(P.text, "LEFT", f, "BOTTOMLEFT", 4, y0 + H / 2);
 		elseif s.textPos == "right" then
-			P.text:SetPoint("RIGHT", f, "BOTTOMRIGHT", -4, y0 + H / 2);
+			Pin(P.text, "RIGHT", f, "BOTTOMRIGHT", -4, y0 + H / 2);
 		elseif s.textPos == "above" then
-			P.text:SetPoint("BOTTOM", f, "TOP", 0, 2);
+			Pin(P.text, "BOTTOM", f, "TOP", 0, 2);
 		else
-			P.text:SetPoint("CENTER", f, "BOTTOM", 0, y0 + H / 2);
+			Pin(P.text, "CENTER", f, "BOTTOM", 0, y0 + H / 2);
 		end
-		P.text:SetText(text);
-		P.text:SetTextColor(1, 1, 1, a);
-		P.text:Show();
+		Say(P.text, text);
+		Tint(P.text, 1, 1, 1, a);
+		SeenOn(P.text, true);
 	else
-		P.text:Hide();
+		SeenOn(P.text, false);
 	end
 	local bell = s.shield and s.bell and (B.bellNow or 0) > 0 and B.bellNow or 0;
 	if s.shield and s.shieldText and bell > 0 then
 		local c = s.bellRGB;
 		Font(P.bellTextFs, max(8, s.textSize - 1));
-		P.bellTextFs:ClearAllPoints();
 		-- beside the shield's number (or where that goes, with none)
 		local gap = sh > 0 and (8 + (string.len("+" .. floor(sh + 0.5)) * max(8, s.textSize - 1) * 0.6)) or 4;
 		if s.textPos == "right" then
-			P.bellTextFs:SetPoint("LEFT", f, "BOTTOMLEFT", gap, y0 + H / 2);
+			Pin(P.bellTextFs, "LEFT", f, "BOTTOMLEFT", gap, y0 + H / 2);
 		else
-			P.bellTextFs:SetPoint("RIGHT", f, "BOTTOMRIGHT", -gap, y0 + H / 2);
+			Pin(P.bellTextFs, "RIGHT", f, "BOTTOMRIGHT", -gap, y0 + H / 2);
 		end
-		P.bellTextFs:SetText("+" .. floor(bell + 0.5));
-		P.bellTextFs:SetTextColor(c[1], 0.15 + 0.85 * c[2], 0.15 + 0.85 * c[3], a);
-		P.bellTextFs:Show();
+		Say(P.bellTextFs, "+" .. floor(bell + 0.5));
+		Tint(P.bellTextFs, c[1], 0.15 + 0.85 * c[2], 0.15 + 0.85 * c[3], a);
+		SeenOn(P.bellTextFs, true);
 	else
-		P.bellTextFs:Hide();
+		SeenOn(P.bellTextFs, false);
 	end
 	if s.shield and s.shieldText and sh > 0 then
 		local c = sfrac > 2 and s.shield3 or (sfrac > 1 and s.shield2 or s.shield1);
 		Font(P.shieldTextFs, max(8, s.textSize - 1));
-		P.shieldTextFs:ClearAllPoints();
 		if s.textPos == "right" then
-			P.shieldTextFs:SetPoint("LEFT", f, "BOTTOMLEFT", 4, y0 + H / 2);
+			Pin(P.shieldTextFs, "LEFT", f, "BOTTOMLEFT", 4, y0 + H / 2);
 		else
-			P.shieldTextFs:SetPoint("RIGHT", f, "BOTTOMRIGHT", -4, y0 + H / 2);
+			Pin(P.shieldTextFs, "RIGHT", f, "BOTTOMRIGHT", -4, y0 + H / 2);
 		end
-		P.shieldTextFs:SetText("+" .. floor(sh + 0.5));
-		P.shieldTextFs:SetTextColor(0.55 + 0.45 * c[1], 0.55 + 0.45 * c[2], 0.55 + 0.45 * c[3], a);
-		P.shieldTextFs:Show();
+		Say(P.shieldTextFs, "+" .. floor(sh + 0.5));
+		Tint(P.shieldTextFs, 0.55 + 0.45 * c[1], 0.55 + 0.45 * c[2], 0.55 + 0.45 * c[3], a);
+		SeenOn(P.shieldTextFs, true);
 	else
-		P.shieldTextFs:Hide();
+		SeenOn(P.shieldTextFs, false);
 	end
 	Level(s, W, H, y0, a, lw);
 	-- the experience bar: its width (a share of the bar's), set left, centred or right
@@ -1705,14 +1716,13 @@ function B.Paint(now, dt)
 	if not s.locked then
 		Put(P.handle, -3 - lw, -3, W + lw + 6, TH + 6, 0.75, 0.55, 1, 0.25 + 0.1 * math.sin(now * 4));
 		Font(P.hint, 10);
-		P.hint:ClearAllPoints();
-		P.hint:SetPoint("BOTTOM", f, "TOP", 0, s.textPos == "above" and 16 or 4);
-		P.hint:SetText("Drag to move, right-click to lock");
-		P.hint:SetTextColor(0.85, 0.75, 1, 1);
-		P.hint:Show();
+		Pin(P.hint, "BOTTOM", f, "TOP", 0, s.textPos == "above" and 16 or 4);
+		Say(P.hint, "Drag to move, right-click to lock");
+		Tint(P.hint, 0.85, 0.75, 1, 1);
+		SeenOn(P.hint, true);
 	else
 		Off(P.handle);
-		P.hint:Hide();
+		SeenOn(P.hint, false);
 	end
 	if f.mouse ~= not s.locked then
 		f:EnableMouse(not s.locked);
@@ -1740,13 +1750,14 @@ local function Icon(n)
 	ic.shade = ic:CreateTexture(nil, "OVERLAY");
 	ic.shade:SetTexture(SOLID);
 	ic.shade:SetVertexColor(0, 0, 0, 0.62);
+	ic.shade:SetPoint("TOPLEFT", ic, "TOPLEFT", 0, 0);
 	ic.glow = ic:CreateTexture(nil, "OVERLAY");
 	ic.glow:SetTexture(RIM);
 	if ic.glow.SetBlendMode then
 		ic.glow:SetBlendMode("ADD");
 	end
 	ic.glow:SetPoint("CENTER", ic, "CENTER", 0, 0);
-	ic.glow:Hide();
+	SeenOn(ic.glow, false);
 	local font = GameFontHighlightSmall and GameFontHighlightSmall.GetFont and GameFontHighlightSmall:GetFont() or FONT;
 	ic.time = ic:CreateFontString(nil, "OVERLAY");
 	ic.time:SetFont(font, 10, "OUTLINE");
@@ -1770,9 +1781,7 @@ end
 B.IconPath = IconPath;
 
 -- A name's letters and digits only, lowered ("Shadow Word: Pain" and "shadow_word_pain" alike).
-local function Norm(s)
-	return string.lower((string.gsub(tostring(s or ""), "[^%w]", "")));
-end
+local Norm = LW.Norm;
 B.Norm = Norm;
 
 -- A skill slot's name (its tooltip's first line), kept while its icon stays the same.
@@ -1966,8 +1975,18 @@ function B.Picks(class, group)
 end
 
 -- An icon's key: its path with A to Z lowered (only those: the code page could turn other bytes).
+-- (each path's worked out once and kept: the page asks for every icon there is)
+local pickKeys = {};
+local function Lowered(c)
+	return string.char(string.byte(c) + 32);
+end
 local function PickKey(tex)
-	return (string.gsub(tostring(tex), "[A-Z]", function(c) return string.char(string.byte(c) + 32); end));
+	local key = pickKeys[tex or false];
+	if not key then
+		key = string.gsub(tostring(tex), "[A-Z]", Lowered);
+		pickKeys[tex or false] = key;
+	end
+	return key;
 end
 B.PickKey = PickKey;
 
@@ -2152,17 +2171,20 @@ function B.Icons(now)
 			local d = row[k];
 			n = n + 1;
 			local ic = Icon(n);
-			ic:ClearAllPoints();
 			if below then
-				ic:SetPoint("TOPLEFT", f, "BOTTOMLEFT", x0 + (k - 1) * (size + gap), -dy);
+				Pin(ic, "TOPLEFT", f, "BOTTOMLEFT", x0 + (k - 1) * (size + gap), -dy);
 			else
-				ic:SetPoint("BOTTOMLEFT", f, "TOPLEFT", x0 + (k - 1) * (size + gap), dy + (s.textPos == "above" and 14 or 0));
+				Pin(ic, "BOTTOMLEFT", f, "TOPLEFT", x0 + (k - 1) * (size + gap), dy + (s.textPos == "above" and 14 or 0));
 			end
-			ic:SetWidth(size);
-			ic:SetHeight(size);
+			if ic.sized ~= size then
+				ic:SetWidth(size);
+				ic:SetHeight(size);
+				ic.shade:SetWidth(size);
+				ic.sized = size;
+			end
 			if ic.path ~= d.tex then
 				ic.tex:SetTexture(d.tex);
-				ic.path = d.tex;
+				ic.path, ic.greyed = d.tex, nil;
 			end
 			local cooling = d.left and d.left > 0.05 and d.max and d.max > 0;
 			-- ready again: a glow for a moment
@@ -2170,19 +2192,18 @@ function B.Icons(now)
 				ic.readyAt = now;
 			end
 			ic.key, ic.cooling = d.key, cooling;
-			if ic.tex.SetDesaturated then
-				ic.tex:SetDesaturated((cd and s.grey and cooling and not d.buff) and 1 or nil);
+			local grey = (cd and s.grey and cooling and not d.buff) and true or false;
+			if ic.greyed ~= grey and ic.tex.SetDesaturated then
+				ic.tex:SetDesaturated(grey and 1 or nil);
+				ic.greyed = grey;
 			end
 			-- the shade: what's left of the cooldown, from the top
 			if cd and s.sweep and cooling and not d.buff then
 				local k2 = max(0, min(1, d.left / d.max));
-				ic.shade:ClearAllPoints();
-				ic.shade:SetPoint("TOPLEFT", ic, "TOPLEFT", 0, 0);
-				ic.shade:SetWidth(size);
 				ic.shade:SetHeight(max(0.5, size * k2));
-				ic.shade:Show();
+				SeenOn(ic.shade, true);
 			else
-				ic.shade:Hide();
+				SeenOn(ic.shade, false);
 			end
 			if ic.fsize ~= size then
 				ic.time:SetFont(font, max(8, floor(size * 0.45)), "OUTLINE");
@@ -2191,34 +2212,34 @@ function B.Icons(now)
 			end
 			if cd and s.timers and d.left and d.left > 0.05 then
 				local left = d.left;
-				ic.time:SetText((left >= 60 and (floor(left / 60) .. "m")) or (left >= 10 and tostring(floor(left)))
+				Say(ic.time, (left >= 60 and (floor(left / 60) .. "m")) or (left >= 10 and tostring(floor(left)))
 					or string.format("%.1f", left));
 				-- the last 3 sec in orange
-				ic.time:SetTextColor(1, left < 3 and 0.6 or 1, left < 3 and 0.3 or 1);
-				ic.time:Show();
+				Tint(ic.time, 1, left < 3 and 0.6 or 1, left < 3 and 0.3 or 1);
+				SeenOn(ic.time, true);
 			else
-				ic.time:Hide();
+				SeenOn(ic.time, false);
 			end
 			if d.stacks and d.stacks > 1 then
-				ic.stack:SetText(tostring(d.stacks));
-				ic.stack:Show();
+				Say(ic.stack, tostring(d.stacks));
+				SeenOn(ic.stack, true);
 			else
-				ic.stack:Hide();
+				SeenOn(ic.stack, false);
 			end
 			if cd and s.glow and ic.readyAt and now - ic.readyAt < 0.7 then
 				local k3 = (now - ic.readyAt) / 0.7;
 				ic.glow:SetWidth(size * (1.9 + 0.4 * k3));
 				ic.glow:SetHeight(size * (1.9 + 0.4 * k3));
 				ic.glow:SetVertexColor(1, 0.9, 0.5, 1 - k3);
-				ic.glow:Show();
+				SeenOn(ic.glow, true);
 			else
-				ic.glow:Hide();
+				SeenOn(ic.glow, false);
 			end
-			ic:Show();
+			SeenOn(ic, true);
 		end
 	end
 	for i = n + 1, getn(B.icons) do
-		B.icons[i]:Hide();
+		SeenOn(B.icons[i], false);
 	end
 	B.shown.icons = n;
 end

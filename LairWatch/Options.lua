@@ -156,7 +156,35 @@ local function Changed()
 end
 LW.OnSettingsChanged = Changed;
 
+-- While the window is refreshed or laid out, each of its rows asks for the same lists (what the hero
+-- bar can show, the maps): the first one asked for is kept until that pass is over. Outside a pass
+-- (a click) they're always made afresh.
+local passOn, passAt, passN = false, nil, 0;
+local function PassStart()
+	local now = GetTime();
+	if passOn and passAt == now then
+		return false; -- within one going on
+	end
+	passOn, passAt, passN = true, now, passN + 1;
+	return true;
+end
+local function PassEnd(mine)
+	if mine then
+		passOn = false;
+	end
+end
+-- The pass going on, or nil.
+local function Pass()
+	return passOn and passAt == GetTime() and passN or nil;
+end
+
+local RefreshRows;
 Refresh = function()
+	local mine = PassStart();
+	RefreshRows();
+	PassEnd(mine);
+end
+RefreshRows = function()
 	for i = 1, getn(refreshers) do
 		refreshers[i]();
 	end
@@ -564,6 +592,7 @@ end
 -- Places a panel's rows from panel.top down, scrolled by panel.offset (its mouse wheel); a row that
 -- would reach past panel.floor (the panel's bottom bar) waits below it.
 local function Layout(panel)
+	local mine = PassStart();
 	local rows, shown = panel.rows, {};
 	for i = 1, getn(rows) do
 		shown[i] = rows[i].section or not rows[i].when or rows[i].when(selected);
@@ -581,6 +610,7 @@ local function Layout(panel)
 			shown[i] = any;
 		end
 	end
+	PassEnd(mine);
 	local top, bottom, off = panel.top, Floor(panel), panel.offset or 0;
 	local y = top + off;
 	-- on a wide page two switches in a row share it, side by side
@@ -1139,7 +1169,8 @@ local function Stepper(panel, label, when, get, set, step, lo, hi, fmt, key)
 end
 
 -- A colour: its swatch, the presets, and Pick (the colour picker). colour(): its table (r, g, b, a),
--- changed in place; defaults(): what Default puts back; onSet(): after a change.
+-- changed in place; defaults(): what Default puts back; onSet(def): after a change (`def`: the
+-- telegraph it was picked for, as the picker stays open while you look at another page).
 local function Color(panel, label, when, colour, defaults, onSet, key)
 	local row = Row(panel, label, when);
 	local swatch = Piece(row:CreateTexture(nil, "OVERLAY"));
@@ -1168,9 +1199,10 @@ local function Color(panel, label, when, colour, defaults, onSet, key)
 		x = x + 17;
 	end
 	local pick = Button(row, "Pick", 40, 18, function()
+		local def = selected;
 		EditColor(label, colour(), defaults and defaults(), function()
 			if onSet then
-				onSet();
+				onSet(def);
 			end
 			Done();
 		end);
@@ -1984,8 +2016,8 @@ O.CopyLook = CopyLook;
 
 local function SettingRows(panel)
 	local function S() return TL().Settings(selected); end
-	local function Mark(key)
-		local s = S();
+	local function Mark(key, def)
+		local s = TL().Settings(def or selected);
 		s.hand = s.hand or {};
 		s.hand[key] = true;
 	end
@@ -2038,11 +2070,11 @@ local function SettingRows(panel)
 		function(v) return Yd(v or 1); end, "wide");
 
 	Section(panel, "Look");
-	Color(panel, "Outline colour", nil, Col("line"), Def("line"), function() Mark("line"); end, "line");
+	Color(panel, "Outline colour", nil, Col("line"), Def("line"), function(def) Mark("line", def); end, "line");
 	Stepper(panel, "Outline opacity", nil, function() return S().line[4] or 1; end,
 		function(v) TL().Color(selected, "line")[4] = v; Mark("lineA"); end, 0.05, 0, 1, Pct, "lineA");
 	Stepper(panel, "Outline width", nil, Get("width"), Put("width"), 0.5, 1, 12, Px, "width");
-	Color(panel, "Fill colour", nil, Col("fill"), Def("fill"), function() Mark("fill"); end, "fill");
+	Color(panel, "Fill colour", nil, Col("fill"), Def("fill"), function(def) Mark("fill", def); end, "fill");
 	Stepper(panel, "Fill opacity", nil, function() return S().fill[4] or 1; end,
 		function(v) TL().Color(selected, "fill")[4] = v; Mark("fillA"); end, 0.05, 0, 1, Pct, "fillA");
 	Stepper(panel, "Fill detail", nil, Get("strip"), Put("strip"), 1, 1, 8,
@@ -2441,6 +2473,15 @@ local function BuildGeneral()
 	CCheck(g, "Tooltips", "mmTips", "What each one does, and whether it's on", MmOn);
 	CCheck(g, "Lock", "mmLock", "No moving them by dragging", MmOn);
 
+	-- the worn gear as a code to copy (Gear.lua)
+	Section(g, "Gear export");
+	local gear = Actions(g, "Your gear", nil, { { "Show the code", function()
+		if LW.gear then
+			LW.gear.Show();
+		end
+	end } });
+	gear.tip = "Everything your hero wears as one line of text, to copy into a gear planner";
+
 	Section(g, "Try it");
 	Actions(g, "Preview", nil, { { "Made-up lairs round you (45 sec)", function()
 		if LW.StartTest and not (LW.state and LW.state.test) then
@@ -2470,6 +2511,7 @@ local function BuildGeneral()
 	Text(g, "/lairs perf", nil, function() return "what the drawing has cost since you last asked"; end);
 	Text(g, "/lairs test", nil, function() return "made-up lairs round you, anywhere"; end);
 	Text(g, "/lairs cursor", nil, function() return "tries swapping the cursor a few ways, to see which works"; end);
+	Text(g, "/lairs gear", nil, function() return "your worn gear as a code to copy (/lairs gear debug: the game's lines it's made from)"; end);
 	Text(g, "/lairs edit", nil, function() return "edit mode: move and resize Lair Watch's frames"; end);
 	Text(g, "/lairs help", nil, function() return "every command"; end);
 	Scrolls(g, -(H - TOP - 10 - 10), 6);
@@ -3235,7 +3277,16 @@ local function BuildHeroBar()
 	local ROWS = 120;
 	local function Class() return ui.barClass or HB.Class() or "warrior"; end
 	local function Group() return ui.barGroup or "skills"; end
-	local function Items() return HB.Choices(Class(), Group()); end
+	local kept, keptPass, keptClass, keptGroup;
+	local function Items()
+		local class, group, pass = Class(), Group(), Pass();
+		if pass and keptPass == pass and keptClass == class and keptGroup == group then
+			return kept;
+		end
+		local items = HB.Choices(class, group);
+		kept, keptPass, keptClass, keptGroup = items, pass, class, group;
+		return items;
+	end
 	local function IsOff(it) return it.e ~= nil and it.e.off == true; end
 	local function All(off)
 		local items = Items();
@@ -3361,6 +3412,8 @@ local function BuildArena()
 	CStep(g, "Text size", "portalTextSize", 1, 8, 48, function(v) return string.format("%d", v); end, PT);
 	CStep(g, "Opacity", "portalAlpha", 0.05, 0.1, 1, Pct, PT);
 	CCheck(g, "Lock it", "portalLocked", "Can't be dragged, clicks pass through", PT);
+	CCheck(g, "Entry overlay", "goblinVeil", "The game's dark gold \"THE GOBLIN TREASURY\" screen as you step in (off: hidden)");
+	CCheck(g, "Entry loading bar", "goblinVeilBar", "The loading bar as you step in, with or without the overlay (off: hidden)");
 	CColor(g, "Colour", "portal");
 	CColor(g, "Last seconds", "portalSoon");
 	Actions(g, "Place", nil, { { "Put it back in its place", Put("portalPos", function()
@@ -3575,14 +3628,13 @@ function O.Search(text)
 		local score = 0;
 		local name = string.lower(e.text);
 		for _, w in ipairs(words) do
-			local plain = string.gsub(w, "%p", "%%%0");
-			if string.find(name, "^" .. plain) then
+			if string.sub(name, 1, string.len(w)) == w then
 				score = score + 30;
-			elseif string.find(name, plain, 1, true) then
+			elseif string.find(name, w, 1, true) then
 				score = score + 20;
-			elseif string.find(e.hay, plain, 1, true) then
+			elseif string.find(e.hay, w, 1, true) then
 				score = score + 8;
-			elseif string.find(e.tip, plain, 1, true) then
+			elseif string.find(e.tip, w, 1, true) then
 				score = score + 3;
 			else
 				score = -1;
@@ -5037,9 +5089,17 @@ local function BuildVideo()
 	ui.video = g;
 	local function VD() return LW.video; end
 	-- the map whose settings show: picked here, the map you're on until then
+	local kept, keptPass;
+	local function Maps()
+		local pass = Pass();
+		if not pass or keptPass ~= pass then
+			kept, keptPass = VD().Maps(), pass;
+		end
+		return kept;
+	end
 	local function Pick()
 		local d = VD().DB();
-		local maps = VD().Maps();
+		local maps = Maps();
 		local k = ui.videoMap or (d and d.pick) or VD().Here() or "hub";
 		for i = 1, getn(maps) do
 			if maps[i] == k then

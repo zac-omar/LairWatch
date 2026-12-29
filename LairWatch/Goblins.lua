@@ -114,12 +114,32 @@ GB.Known = Known;
 
 -- A guid's type (its first 4 hex digits) and creature entry (the next 6), on this client's 64-bit
 -- 16-hex-digit guids (type, then 6 digits of entry, then 6 of its number); nil for anything else.
+-- Each guid is worked out once and kept (every creature near you is asked for several times a
+-- second); past GUIDS of them, a long run's, the kept ones are dropped and it starts over.
+local GUIDS = 3000;
+local guidType, guidEntry, guidN = {}, {}, 0;
 local function GuidInfo(g)
-	local h = type(g) == "string" and string.match(g, "^0[xX](%x+)$");
-	if not h or string.len(h) ~= 16 then
+	local typ = guidType[g or false];
+	if typ then
+		return typ, guidEntry[g];
+	elseif typ == false then
 		return nil;
 	end
-	return string.upper(string.sub(h, 1, 4)), tonumber(string.sub(h, 5, 10), 16);
+	if type(g) ~= "string" then
+		return nil;
+	end
+	if guidN >= GUIDS then
+		guidType, guidEntry, guidN = {}, {}, 0;
+	end
+	guidN = guidN + 1;
+	local h = string.match(g, "^0[xX](%x+)$");
+	if not h or string.len(h) ~= 16 then
+		guidType[g] = false;
+		return nil;
+	end
+	typ = string.upper(string.sub(h, 1, 4));
+	guidType[g], guidEntry[g] = typ, tonumber(string.sub(h, 5, 10), 16);
+	return typ, guidEntry[g];
 end
 GB.GuidInfo = GuidInfo;
 
@@ -147,7 +167,7 @@ local function WatchOutside()
 		return;
 	end
 	outsideAt = now;
-	local units = type(AZS_WorldUnits) == "function" and AZS_WorldUnits(0);
+	local units = LW.WorldUnits();
 	if type(units) ~= "table" or outsideN > 4000 then
 		return;
 	end
@@ -165,13 +185,13 @@ end
 GB.WatchOutside = WatchOutside;
 
 -- The goblins (and bodyguards) of the treasury standing: { x, y, z, h, kind, name, entry } each;
--- nil when no treasury stands.
-function GB.Units()
+-- nil when no treasury stands. (fresh: read again this frame, for the marks over them)
+function GB.Units(fresh)
 	Read();
 	if not cur then
 		return nil;
 	end
-	local units = type(AZS_WorldUnits) == "function" and AZS_WorldUnits(0);
+	local units = LW.WorldUnits(fresh);
 	local out = {};
 	if type(units) ~= "table" then
 		return out;
@@ -253,15 +273,122 @@ local function Showing(cfg, n)
 end
 GB.Showing = Showing;
 
+-- ─── the game's entry overlay and its loading bar ─────────────────────────────────────────────
+--
+-- As you step into the portal the game covers the screen (AzerothSurvivors' Vault.lua, the frame
+-- AZSVaultVeil: dark gold, a coin, the title) with a loading bar on it. Each has its own setting,
+-- put in place as the frame shows, before it's drawn. The frame drives the bar and fades it, so for
+-- the bar alone the frame stays up with every other piece of it hidden; with both off the frame is
+-- hidden. The game's code never shows a hidden piece again, only touches the frame while it's
+-- shown, and its treasury timer is another frame, left alone.
+
+GB.VEIL = "AZSVaultVeil";
+GB.VEIL_COIN = "AZSVaultCoin"; -- the coin's picture: the frame it's in is the overlay's, not the bar's
+local veilHooked = nil;
+local veilParts, veilBar = nil, nil;        -- the overlay's own pieces, and the frame the bar is in
+local veilOver, veilBarOn = true, true;     -- how they stand now
+local veilHid = {};                         -- the overlay's pieces hidden here
+
+-- The pieces: the frame's own textures and texts and the coin's frame are the overlay's; its one
+-- other frame holds the bar. Told apart no other way (they have no names), so with anything else
+-- there the bar isn't known (veilBar nil).
+local function VeilParts(veil)
+	veilParts, veilBar = {}, nil;
+	local coin = _G[GB.VEIL_COIN];
+	local coinFrame = type(coin) == "table" and coin.GetParent and coin:GetParent();
+	if not (coinFrame and veil.GetRegions and veil.GetChildren) then
+		return;
+	end
+	local others, coinIn = {}, false;
+	for _, f in ipairs({ veil:GetChildren() }) do
+		if f == coinFrame then
+			coinIn = true;
+		else
+			table.insert(others, f);
+		end
+	end
+	if coinIn and table.getn(others) == 1 then
+		veilParts = { veil:GetRegions() };
+		table.insert(veilParts, coinFrame);
+		veilBar = others[1];
+	end
+end
+
+local function ApplyVeil(veil)
+	local cfg = LW.Settings();
+	if not cfg or not veil:IsShown() then
+		return;
+	end
+	local over = not cfg.enabled or cfg.goblinVeil ~= false;
+	local bar = not cfg.enabled or cfg.goblinVeilBar ~= false;
+	if not over and not bar then
+		veil:Hide();
+		return;
+	end
+	if over == veilOver and bar == veilBarOn then
+		return;
+	end
+	if not veilParts then
+		VeilParts(veil);
+	end
+	if not veilBar then
+		-- the bar can't be told from the rest: the overlay off takes it along, the bar off does nothing
+		if not over then
+			veil:Hide();
+		end
+		return;
+	end
+	if over ~= veilOver then
+		veilOver = over;
+		if over then
+			for i = 1, table.getn(veilHid) do
+				veilHid[i]:Show();
+			end
+			veilHid = {};
+		else
+			for _, p in ipairs(veilParts) do
+				if p:IsShown() then
+					p:Hide();
+					table.insert(veilHid, p);
+				end
+			end
+		end
+	end
+	if bar ~= veilBarOn then
+		veilBarOn = bar;
+		if bar then
+			veilBar:Show();
+		else
+			veilBar:Hide();
+		end
+	end
+end
+
+-- Every frame: hooks the overlay once the game has made it, and follows a setting changed while
+-- it's up.
+function GB.Veil()
+	local veil = _G[GB.VEIL];
+	if type(veil) ~= "table" or not (veil.IsShown and veil.Hide and veil.HookScript) then
+		return;
+	end
+	if veilHooked ~= veil then
+		veilHooked = veil;
+		veil:HookScript("OnShow", ApplyVeil);
+	end
+	ApplyVeil(veil);
+end
+GB.Veil();
+
 -- ─── drawing: a skull over each, a ring under each, or both ───────────────────────────────────
 
 local RH = {};
 function GB.Frame()
+	GB.Veil();
 	local cfg = LW.Settings();
 	if not (cfg and cfg.enabled and cfg.goblinMark and LW.Active and LW.Active()) then
 		return;
 	end
-	local us = GB.Units();
+	local us = GB.Units(true);
 	if not us then
 		return;
 	end

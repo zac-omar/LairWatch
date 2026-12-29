@@ -20,6 +20,139 @@ local abs, sqrt, sin, cos, atan2, acos, min, max, floor, ceil = math.abs, math.s
 	math.atan2, math.acos, math.min, math.max, math.floor, math.ceil;
 local PI = math.pi;
 
+-- ─── what every part shares ───────────────────────────────────────────────────────────────────
+
+-- A name for matching: small letters and digits only ("Thunder Clap" -> "thunderclap"). Worked out
+-- once for each name and kept (the same few hundred names come thousands of times in a run).
+local norms, normN = {}, 0;
+function LW.Norm(s)
+	local n = norms[s];
+	if n then
+		return n;
+	end
+	n = string.lower((string.gsub(tostring(s or ""), "[^%w]", "")));
+	if type(s) == "string" then
+		if normN >= 2000 then
+			norms, normN = {}, 0;
+		end
+		norms[s], normN = n, normN + 1;
+	end
+	return n;
+end
+
+-- "|cffrrggbb" for a colour in whole numbers (0 to 255 each), made once for each and kept.
+local hexes, hexN = {}, 0;
+function LW.HexOf(r, g, b)
+	if not (r >= 0 and r < 256 and g >= 0 and g < 256 and b >= 0 and b < 256) then
+		return string.format("|cff%02x%02x%02x", r, g, b);
+	end
+	local k = r * 65536 + g * 256 + b;
+	local t = hexes[k];
+	if not t then
+		if hexN >= 500 then -- (a colour being dragged in the settings makes many)
+			hexes, hexN = {}, 0;
+		end
+		t = string.format("|cff%02x%02x%02x", r, g, b);
+		hexes[k], hexN = t, hexN + 1;
+	end
+	return t;
+end
+
+-- The creatures the client knows near you (AZS_WorldUnits(0)), asked for once a frame however many
+-- parts want them (a run's list is a hundred rows made anew each time). Not to be changed by its
+-- readers. `fresh`: read now whatever this frame has read (marks drawn over moving creatures).
+local units, unitsAt, unitsFrom;
+function LW.WorldUnits(fresh)
+	local read = AZS_WorldUnits;
+	if type(read) ~= "function" then
+		return nil;
+	end
+	local now = GetTime();
+	if fresh or unitsAt ~= now or unitsFrom ~= read then
+		units = read(0);
+		unitsAt, unitsFrom = now, read;
+	end
+	return type(units) == "table" and units or nil;
+end
+
+-- The combat text feed's page after `cursor` (AZS_GetCombatTextEvents, 256 hits at most): the parts
+-- that read it each frame (the telegraphs, the sounds) stand at the same cursor, so one read does
+-- for them all. nil when it fails. Not to be changed by its readers.
+local page, pageAt, pageCursor, pageFrom;
+function LW.HitsAfter(cursor)
+	local read = AZS_GetCombatTextEvents;
+	local now = GetTime();
+	if cursor ~= nil and page and pageAt == now and pageCursor == cursor and pageFrom == read then
+		return page;
+	end
+	local ok, r = pcall(read, cursor, 256);
+	if not ok or type(r) ~= "table" then
+		page = nil;
+		return nil;
+	end
+	page, pageAt, pageCursor, pageFrom = r, now, cursor, read;
+	return r;
+end
+
+-- A widget's text, colours and whether it shows, sent only when they change (each keeps what it was
+-- last sent; for widgets nothing else writes to).
+function LW.Say(fs, text)
+	if fs.said ~= text then
+		fs:SetText(text);
+		fs.said = text;
+	end
+end
+function LW.Tint(fs, r, g, b, a)
+	if fs.tr ~= r or fs.tg ~= g or fs.tb ~= b or fs.ta ~= a then
+		fs:SetTextColor(r, g, b, a);
+		fs.tr, fs.tg, fs.tb, fs.ta = r, g, b, a;
+	end
+end
+function LW.Shade(t, r, g, b, a)
+	if t.vr ~= r or t.vg ~= g or t.vb ~= b or t.va ~= a then
+		t:SetVertexColor(r, g, b, a);
+		t.vr, t.vg, t.vb, t.va = r, g, b, a;
+	end
+end
+function LW.Seen(w, on)
+	on = on and true or false;
+	if w.seenOn ~= on then
+		if on then
+			w:Show();
+		else
+			w:Hide();
+		end
+		w.seenOn = on;
+	end
+end
+-- Its one anchor: `point` at (x, y) from `toPoint` of the frame `to`.
+function LW.Pin(w, point, to, toPoint, x, y)
+	if w.pinX ~= x or w.pinY ~= y or w.pinAt ~= point or w.pinOn ~= toPoint or w.pinTo ~= to then
+		w:ClearAllPoints();
+		w:SetPoint(point, to, toPoint, x, y);
+		w.pinX, w.pinY, w.pinAt, w.pinOn, w.pinTo = x, y, point, toPoint, to;
+	end
+end
+-- "12 yd" under an arrow, made only when the whole number changes.
+function LW.SayYards(fs, yd)
+	if fs.yd ~= yd then
+		fs:SetText(string.format("%d yd", yd));
+		fs.yd = yd;
+	end
+end
+-- A frame's opacity and whether it takes the mouse.
+function LW.Look(f, alpha, mouse)
+	if f.lookA ~= alpha then
+		f:SetAlpha(alpha);
+		f.lookA = alpha;
+	end
+	mouse = mouse and true or false;
+	if f.lookM ~= mouse then
+		f:EnableMouse(mouse);
+		f.lookM = mouse;
+	end
+end
+
 -- The textures, all in the client's base common.MPQ (each checked there, 2026-12-13). K: how far out each one's ring lies, a share of its
 -- half width. LINE: how wide a ring texture's own line is, a share of its radius. LIGHT: no alpha of
 -- its own, so always blended "ADD" (black adds nothing). Measured for the old addon's Lab.
@@ -318,6 +451,7 @@ end
 -- square-to-quad mapping), a few dozen operations in place of solving the 8 by 8 system; checked to
 -- give the same screen points (to 1e-9 px) over thousands of camera places. When a corner has no
 -- screen place, or the four lie in a line, the solver below takes over as before.
+local frames = 0; -- each frame built gets its own number (H.stamp), so Fit knows it again
 local function FrameFast(H, x, y, z, s, project)
 	local x0, y0 = project(x - s, y - s, z);
 	local x1, y1 = project(x + s, y - s, z);
@@ -346,6 +480,8 @@ local function FrameFast(H, x, y, z, s, project)
 	H[4], H[5], H[6] = c * k, e * k, ((c + e) / 2 + y0) / w;
 	H[7], H[8] = g * k, h * k;
 	H.x, H.y, H.z = x, y, z;
+	frames = frames + 1;
+	H.stamp = frames;
 	return true;
 end
 
@@ -367,6 +503,8 @@ local function FrameSolve(H, x, y, z, s, project)
 		end
 		if ok and Solve(M, H) then
 			H.x, H.y, H.z = x, y, z;
+			frames = frames + 1;
+			H.stamp = frames;
 			return true;
 		end
 		span = span / 2;
@@ -407,7 +545,7 @@ D.Map = Map;
 -- a, b that carry the unit circle onto it, of all such pairs the one nearest the ground's own axes
 -- there turned by `rot` (so a texture laid on it keeps its way round). Exact: through a perspective
 -- camera a circle's image is the conic H^-T C H^-1. nil when it isn't an ellipse wholly in front.
-local function Fit(H, cu, cv, R, rot)
+local function FitNew(H, cu, cv, R, rot)
 	local m11, m12, m13 = H[1], H[2], H[3];
 	local m21, m22, m23 = H[4], H[5], H[6];
 	local m31, m32, m33 = H[7], H[8], 1;
@@ -465,6 +603,30 @@ local function Fit(H, cu, cv, R, rot)
 		o11, o12, o21, o22 = cos(th), sin(th), sin(th), -cos(th);
 	end
 	return ex, ey, p11 * o11 + p12 * o21, p12 * o11 + p22 * o21, p11 * o12 + p12 * o22, p12 * o12 + p22 * o22;
+end
+
+-- The last few circles fitted, kept: a telegraph lays its line, glow and fills on the same circle,
+-- one after another. H.stamp (D.Frame) says whether the frame is still the one it was fitted in.
+local FITS, fitAt = {}, 0;
+for i = 1, 4 do
+	FITS[i] = {};
+end
+local function Fit(H, cu, cv, R, rot)
+	local stamp = H.stamp;
+	if not stamp then
+		return FitNew(H, cu, cv, R, rot);
+	end
+	for i = 1, 4 do
+		local f = FITS[i];
+		if f.stamp == stamp and f.R == R and f.cu == cu and f.cv == cv and f.rot == rot then
+			return f[1], f[2], f[3], f[4], f[5], f[6];
+		end
+	end
+	fitAt = fitAt % 4 + 1;
+	local f = FITS[fitAt];
+	f.stamp, f.R, f.cu, f.cv, f.rot = stamp, R, cu, cv, rot;
+	f[1], f[2], f[3], f[4], f[5], f[6] = FitNew(H, cu, cv, R, rot);
+	return f[1], f[2], f[3], f[4], f[5], f[6];
 end
 D.Fit = Fit;
 
@@ -591,7 +753,15 @@ local function Arcs(path, ex, ey, ax, ay, bx, by, w, r, g, b, a, dashed, r0, r1)
 			T4[i] = T4[i] - 2 * PI;
 		end
 	end
-	table.sort(T4);
+	-- in order (four of them, by hand: a few comparisons in place of a sort)
+	for i = 2, 4 do
+		local v, j = T4[i], i - 1;
+		while j >= 1 and T4[j] > v do
+			T4[j + 1] = T4[j];
+			j = j - 1;
+		end
+		T4[j + 1] = v;
+	end
 	if r0 then
 		while r0 < T4[1] do
 			r0, r1 = r0 + 2 * PI, r1 + 2 * PI;
@@ -600,6 +770,7 @@ local function Arcs(path, ex, ey, ax, ay, bx, by, w, r, g, b, a, dashed, r0, r1)
 			r0, r1 = r0 - 2 * PI, r1 - 2 * PI;
 		end
 	end
+	local lastTh, lastDev; -- a stretch's end is the next one's start: its Dev carried on
 	for pass = 0, (r0 and 1 or 0) do
 		for st = 1, 4 do
 			local a0 = T4[st] + pass * 2 * PI;
@@ -614,13 +785,17 @@ local function Arcs(path, ex, ey, ax, ay, bx, by, w, r, g, b, a, dashed, r0, r1)
 				local flat = abs(tmx) >= abs(tmy);
 				-- how long a piece may be (in param): the squeeze q at the stretch's middle, and how far
 				-- one radian of the ring's radius reaches on the screen there
-				local dev = max(Dev(ax, ay, bx, by, s0, w, line, area), Dev(ax, ay, bx, by, s1, w, line, area),
-					Dev(ax, ay, bx, by, (s0 + s1) / 2, w, line, area));
+				local dev0 = s0 == lastTh and lastDev or Dev(ax, ay, bx, by, s0, w, line, area);
+				lastTh, lastDev = s1, Dev(ax, ay, bx, by, s1, w, line, area);
+				local dev = max(dev0, lastDev, Dev(ax, ay, bx, by, (s0 + s1) / 2, w, line, area));
 				local half = dev > 1e-6 and sqrt(2 * ARC_TOL / dev) or PI;
 				local m = max(1, min(64, max(ceil((s1 - s0) / (2 * half)), ceil((s1 - s0) / (PI / 6)))));
-				local xa = ex + ax * cos(a0) + bx * sin(a0);
-				local xb = ex + ax * cos(a1) + bx * sin(a1);
-				local xm = ex + ax * cos(mid) + bx * sin(mid);
+				local xa, xb, xm;
+				if not flat then
+					xa = ex + ax * cos(a0) + bx * sin(a0);
+					xb = ex + ax * cos(a1) + bx * sin(a1);
+					xm = ex + ax * cos(mid) + bx * sin(mid);
+				end
 				-- (1.41.01) each piece's end is the next one's start: its cos and sin carried on, not worked
 				-- out again (the same numbers, half the sines and cosines)
 				local thA = s0 + (s1 - s0) * 0 / m;
@@ -699,11 +874,13 @@ local function ArcsMapped(H, path, cu, cv, R, w, r, g, b, a, dashed, mask, ra0, 
 	return true;
 end
 
+-- The ring's point at the ground angle th, on the screen.
+local function OnRing(H, cu, cv, R, th)
+	return Map(H, cu + R * cos(th), cv + R * sin(th));
+end
+
 MappedRun = function(H, path, cu, cv, R, w, r, g, b, a, dashed, mask, t0, t1, W0, kk)
 	local k, line = K[path] or 1, LINE[path];
-	local function P(th)
-		return Map(H, cu + R * cos(th), cv + R * sin(th));
-	end
 	-- the points where it slopes at 45 degrees on the screen (sign changes of |dx| - |dy|) and its
 	-- ends: the stretches between
 	local N = 64;
@@ -712,8 +889,8 @@ MappedRun = function(H, path, cu, cv, R, w, r, g, b, a, dashed, mask, t0, t1, W0
 	local prev;
 	for i = 0, N do
 		local th = t0 + (t1 - t0) * i / N;
-		local x1, y1 = P(th - 1e-3);
-		local x2, y2 = P(th + 1e-3);
+		local x1, y1 = OnRing(H, cu, cv, R, th - 1e-3);
+		local x2, y2 = OnRing(H, cu, cv, R, th + 1e-3);
 		local d = (x1 and x2) and (abs(x2 - x1) - abs(y2 - y1)) or nil;
 		if d and prev and (d > 0) ~= (prev > 0) and i > 0 then
 			na = na + 1;
@@ -727,14 +904,14 @@ MappedRun = function(H, path, cu, cv, R, w, r, g, b, a, dashed, mask, t0, t1, W0
 	for sidx = 1, na - 1 do
 		local a0, a1 = MA[sidx], MA[sidx + 1];
 		local mid = (a0 + a1) / 2;
-		local mx1, my1 = P(mid - 1e-3);
-		local mx2, my2 = P(mid + 1e-3);
+		local mx1, my1 = OnRing(H, cu, cv, R, mid - 1e-3);
+		local mx2, my2 = OnRing(H, cu, cv, R, mid + 1e-3);
 		if mx1 and mx2 then
 			local flat = abs(mx2 - mx1) >= abs(my2 - my1);
 			-- its on-screen length (only what's near the screen counts)
-			local len, px, py = 0, P(a0);
+			local len, px, py = 0, OnRing(H, cu, cv, R, a0);
 			for i = 1, 16 do
-				local qx, qy = P(a0 + (a1 - a0) * i / 16);
+				local qx, qy = OnRing(H, cu, cv, R, a0 + (a1 - a0) * i / 16);
 				if px and qx and not ((px < -200 and qx < -200) or (px > screenW + 200 and qx > screenW + 200)
 					or (py < -200 and qy < -200) or (py > screenH + 200 and qy > screenH + 200)) then
 					len = len + sqrt((qx - px) * (qx - px) + (qy - py) * (qy - py));
@@ -744,18 +921,27 @@ MappedRun = function(H, path, cu, cv, R, w, r, g, b, a, dashed, mask, t0, t1, W0
 			-- a ring wholly in front (an arc of the spawn band): pieces as long as a whole ellipse's; one
 			-- reaching past the horizon, shorter (its picture bends hard there)
 			local m = max(1, min(160, ceil(len / (W0 - kk >= WMIN and 28 or 14))));
-			local xa = P(a0);
-			local xb = P(a1);
-			local xm = P(mid);
+			local xa, xb, xm;
+			if not flat then
+				xa, xb, xm = OnRing(H, cu, cv, R, a0), OnRing(H, cu, cv, R, a1), OnRing(H, cu, cv, R, mid);
+				-- (OnRing gives x and y: only each one's x is wanted)
+			end
 			-- a cut at a 45-degree point (not at an end near the horizon)
 			local cutA, cutB = sidx > 1, sidx < na - 1;
+			local xn, yn = OnRing(H, cu, cv, R, a0 + (a1 - a0) * 0 / m);
 			for i = 0, m - 1 do
 				local th1, th2 = a0 + (a1 - a0) * i / m, a0 + (a1 - a0) * (i + 1) / m;
 				local thc = (th1 + th2) / 2;
-				local x1, y1 = P(th1);
-				local x2, y2 = P(th2);
-				local x3, y3 = P(thc);
-				if x1 and x2 and x3 and (not dashed or i % 2 == 0) and (not mask or mask(thc)) then
+				-- (a piece's end is the next one's start)
+				local x1, y1 = xn, yn;
+				local x2, y2 = OnRing(H, cu, cv, R, th2);
+				xn, yn = x2, y2;
+				local cm, sm, x3, y3;
+				if x1 and x2 and (not dashed or i % 2 == 0) then
+					cm, sm = cos(thc), sin(thc);
+					x3, y3 = Map(H, cu + R * cm, cv + R * sm);
+				end
+				if x3 and (not mask or mask(thc)) then
 					local xl, xr, yl, yh;
 					if flat then
 						xl, xr = min(x1, x2), max(x1, x2);
@@ -772,14 +958,17 @@ MappedRun = function(H, path, cu, cv, R, w, r, g, b, a, dashed, mask, t0, t1, W0
 							if y2 >= y1 then yh = yh + h; else yl = yl - h; end
 						end
 					end
-					-- the piece's map from the camera: along (per radian) and out (per radius)
-					local tx1, ty1 = P(thc - 1e-3);
-					local tx2, ty2 = P(thc + 1e-3);
-					local ox1, oy1 = Map(H, cu + R * 0.999 * cos(thc), cv + R * 0.999 * sin(thc));
-					local ox2, oy2 = Map(H, cu + R * 1.001 * cos(thc), cv + R * 1.001 * sin(thc));
-					if tx1 and tx2 and ox1 and ox2 then
-						ArcPiece(path, k, line, x3, y3, (tx2 - tx1) / 2e-3, (ty2 - ty1) / 2e-3,
-							(ox2 - ox1) / 2e-3, (oy2 - oy1) / 2e-3, cos(thc), sin(thc), w, xl, xr, yl, yh, r, g, b, a);
+					-- (off the screen: nothing to lay, as ArcPiece itself would find)
+					if yh > yl and xr > xl and xr >= -MARGIN and xl <= screenW + MARGIN and yh >= -MARGIN and yl <= screenH + MARGIN then
+						-- the piece's map from the camera: along (per radian) and out (per radius)
+						local tx1, ty1 = OnRing(H, cu, cv, R, thc - 1e-3);
+						local tx2, ty2 = OnRing(H, cu, cv, R, thc + 1e-3);
+						local ox1, oy1 = Map(H, cu + R * 0.999 * cm, cv + R * 0.999 * sm);
+						local ox2, oy2 = Map(H, cu + R * 1.001 * cm, cv + R * 1.001 * sm);
+						if tx1 and tx2 and ox1 and ox2 then
+							ArcPiece(path, k, line, x3, y3, (tx2 - tx1) / 2e-3, (ty2 - ty1) / 2e-3,
+								(ox2 - ox1) / 2e-3, (oy2 - oy1) / 2e-3, cm, sm, w, xl, xr, yl, yh, r, g, b, a);
+						end
 					end
 				end
 			end
@@ -872,16 +1061,12 @@ end
 local ARROW = "Interface\\Minimap\\Rotating-MinimapArrow";
 function D.Arrow(x, y, size, ang, r, g, b, a)
 	local s, c = sin(ang), cos(ang);
-	-- each corner (dx, dy) of the box (y down, as texture coordinates) samples the art turned back
-	local function uv(dx, dy)
-		return 0.5 + dx * c + dy * s, 0.5 - dx * s + dy * c;
-	end
+	-- each corner (dx, dy) of the box (y down, as texture coordinates) samples the art turned back:
+	-- 0.5 + dx c + dy s, 0.5 - dx s + dy c
 	local t = Tex(ARROW, "BLEND", "OVERLAY");
-	local ulx, uly = uv(-0.5, -0.5);
-	local llx, lly = uv(-0.5, 0.5);
-	local urx, ury = uv(0.5, -0.5);
-	local lrx, lry = uv(0.5, 0.5);
-	Place(t, x - size / 2, y - size / 2, size, size, ulx, uly, llx, lly, urx, ury, lrx, lry, r, g, b, a);
+	Place(t, x - size / 2, y - size / 2, size, size,
+		0.5 + -0.5 * c + -0.5 * s, 0.5 - -0.5 * s + -0.5 * c, 0.5 + -0.5 * c + 0.5 * s, 0.5 - -0.5 * s + 0.5 * c,
+		0.5 + 0.5 * c + -0.5 * s, 0.5 - 0.5 * s + -0.5 * c, 0.5 + 0.5 * c + 0.5 * s, 0.5 - 0.5 * s + 0.5 * c, r, g, b, a);
 end
 
 -- The screen's size (UIParent units), as the last frame began.

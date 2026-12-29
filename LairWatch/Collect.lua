@@ -398,6 +398,7 @@ CO.Start = Start;
 
 -- Whether a run is under way, and starting or ending the record to match.
 local closedKey = nil; -- a run recorded to its end, whose lines came again
+local rawKey, cutKey;  -- the run's name as it came last, and without its "azs:"
 local function Check()
 	if not Cfg().dpsCollect then
 		return false;
@@ -405,7 +406,10 @@ local function Check()
 	-- the same run is named "r…" in one line and "azs:r…" in another: one key for both
 	local key = AZS_ZONE and AZS_ZONE.run;
 	if type(key) == "string" then
-		key = string.gsub(key, "^azs:", "");
+		if key ~= rawKey then
+			rawKey, cutKey = key, string.gsub(key, "^azs:", "");
+		end
+		key = cutKey;
 	end
 	local hub = AZS_ZONE and (AZS_ZONE.hub == 1 or AZS_ZONE.hub == "1");
 	if not key or key == "" or hub then
@@ -766,6 +770,17 @@ local function PetRow(petName)
 end
 CO.PetRow = function(n) return run and PetRow(n); end
 
+-- A skill's name as the spell list's keys are written ("Thunder Clap": thunder_clap), kept by name.
+local castKeys = {};
+local function CastKey(name)
+	local k = castKeys[name];
+	if not k then
+		k = string.gsub(string.gsub(string.lower(tostring(name)), "[^%w ]", ""), " ", "_");
+		castKeys[name] = k;
+	end
+	return k;
+end
+
 local function Hit(ev)
 	local name = ev.meterSource or ev.abilityName or "?";
 	-- who dealt it: you, or your pet or summon
@@ -865,8 +880,7 @@ local function Hit(ev)
 		DotTick(name, gi, when);
 	elseif not origin or origin == "cast" then
 		-- casts as the telegraphs' hits count them: a first hit after a pause (0.6 of its cooldown)
-		local key = string.gsub(string.gsub(string.lower(tostring(name)), "[^%w ]", ""), " ", "_");
-		local st = spellState[key];
+		local st = spellState[CastKey(name)];
 		local gap = max(0.25, 0.6 * (st and st.mx or 0));
 		local last = lastHitAt[name];
 		if not last or when - last >= gap then
@@ -983,7 +997,8 @@ UnitHp = function(guid)
 	if type(guid) ~= "string" or type(UnitGUID) ~= "function" or type(UnitHealthMax) ~= "function" then
 		return nil;
 	end
-	for _, u in ipairs({ "target", "mouseover" }) do
+	for i = 1, 2 do
+		local u = i == 1 and "target" or "mouseover";
 		if UnitGUID(u) == guid then
 			local hpm, hp = tonumber(UnitHealthMax(u)) or 0, tonumber(UnitHealth and UnitHealth(u)) or 0;
 			if hpm > 0 then
@@ -995,12 +1010,22 @@ UnitHp = function(guid)
 end
 
 -- A boss's health in percent as it stands (AZS_UNITS, by the low 24 bits of its guid).
+local lowOf, lowN = {}, 0;
 BossHp = function(guid)
 	local units = AZS_UNITS;
 	if type(guid) ~= "string" or type(units) ~= "table" or getn(units) == 0 then
 		return nil;
 	end
-	local low = tonumber(string.sub(guid, -6), 16);
+	-- (the guid's number, worked out once for each: every hit and aura asks)
+	local low = lowOf[guid];
+	if low == nil then
+		if lowN >= 3000 then
+			lowOf, lowN = {}, 0;
+		end
+		low = tonumber(string.sub(guid, -6), 16) or false;
+		lowOf[guid], lowN = low, lowN + 1;
+	end
+	low = low or nil;
 	for _, u in ipairs(units) do
 		if tonumber(u.id) == low and (tonumber(u.hpm) or 0) > 0 then
 			return floor(100 * (tonumber(u.hp) or 0) / tonumber(u.hpm) + 0.5);
@@ -1079,14 +1104,13 @@ local function AuraSet(kind, current)
 		local ak = kind .. "|" .. k;
 		local o = open[ak];
 		if not o then
-			open[ak] = { kind = kind, key = v.key, tgt = v.tgt, on = t, st = v.st };
+			open[ak] = { kind = kind, k = k, key = v.key, tgt = v.tgt, on = t, st = v.st };
 		elseif v.st and o.st and tonumber(v.st) and tonumber(v.st) > tonumber(o.st) then
 			o.st = v.st; -- its most stacks
 		end
 	end
-	local pre = kind .. "|";
 	for ak, o in pairs(open) do
-		if string.sub(ak, 1, string.len(pre)) == pre and not current[string.sub(ak, string.len(pre) + 1)] then
+		if o.kind == kind and not current[o.k] then
 			CloseAura(ak, o, t);
 		end
 	end
@@ -1319,6 +1343,9 @@ CO.OnCommand = OnCommand;
 -- The combat log: blows you take (and what absorbed them), casts, auras on any unit, kills, and a
 -- count of every kind of event it carries (to see what this client lets an addon see).
 local DMG = { SWING_DAMAGE = true, SPELL_DAMAGE = true, SPELL_PERIODIC_DAMAGE = true, RANGE_DAMAGE = true, DAMAGE_SHIELD = true, DAMAGE_SPLIT = true };
+-- run.probe.by's rows found without writing out their long key each time: cast or damage, then the
+-- source, the spell and its flags as they came (false: no row, the list being full).
+local byOf, byCast, byDmg = nil, {}, {};
 local MISS = { SWING_MISSED = true, SPELL_MISSED = true, SPELL_PERIODIC_MISSED = true, RANGE_MISSED = true };
 local AURA = { SPELL_AURA_APPLIED = 1, SPELL_AURA_APPLIED_DOSE = 1, SPELL_AURA_REFRESH = 1, SPELL_AURA_REMOVED = 0, SPELL_AURA_REMOVED_DOSE = 1 };
 local function OnCombatLog(stamp, ev, sg, sn, sf, dg, dn, df, ...)
@@ -1338,19 +1365,38 @@ local function OnCombatLog(stamp, ev, sg, sn, sf, dg, dn, df, ...)
 	if ev == "SPELL_CAST_SUCCESS" or (DMG[ev] and dg ~= me) then
 		local spell = ev == "SWING_DAMAGE" and "Melee" or select(2, ...);
 		local amount = ev == "SWING_DAMAGE" and select(1, ...) or select(4, ...);
-		local k = string.format("%s|%s|%s|%s", ev == "SPELL_CAST_SUCCESS" and "cast" or "dmg", tostring(sn or "?"),
-			tostring(spell or "?"), sf and string.format("%x", sf) or "?");
 		local by = run.probe.by;
 		if not by then
 			by = {};
 			run.probe.by = by;
 			run.probe.byN = 0;
 		end
-		local e = by[k];
-		if not e and (run.probe.byN or 0) < 400 then
-			e = { n = 0, amt = 0 };
-			by[k] = e;
-			run.probe.byN = (run.probe.byN or 0) + 1;
+		if byOf ~= by then
+			byOf, byCast, byDmg = by, {}, {};
+		end
+		local m = ev == "SPELL_CAST_SUCCESS" and byCast or byDmg;
+		local a, b, c = sn or "?", spell or "?", sf or "?";
+		local m1 = m[a];
+		if not m1 then
+			m1 = {};
+			m[a] = m1;
+		end
+		local m2 = m1[b];
+		if not m2 then
+			m2 = {};
+			m1[b] = m2;
+		end
+		local e = m2[c];
+		if e == nil then
+			local k = string.format("%s|%s|%s|%s", ev == "SPELL_CAST_SUCCESS" and "cast" or "dmg", tostring(a),
+				tostring(b), sf and string.format("%x", sf) or "?");
+			e = by[k];
+			if not e and (run.probe.byN or 0) < 400 then
+				e = { n = 0, amt = 0 };
+				by[k] = e;
+				run.probe.byN = (run.probe.byN or 0) + 1;
+			end
+			m2[c] = e or false;
 		end
 		if e then
 			e.n = e.n + 1;
@@ -1533,51 +1579,100 @@ end
 local function EntryOf(guid)
 	return LW.goblins and LW.goblins.GuidInfo and select(2, LW.goblins.GuidInfo(guid));
 end
+-- (its working rows are kept from read to read: it runs twice a second over every enemy near you)
+local reqRows, req, guids, unitName = {}, {}, {}, {};
+local headRows, pairRows, pairsL, best, second = {}, {}, {}, {}, {};
+local function CloserPair(a, b)
+	return a.c < b.c;
+end
+local function Empty(t)
+	for k in pairs(t) do
+		t[k] = nil;
+	end
+end
 MatchPlates = function(seen)
-	plateGuid = {};
+	Empty(plateGuid);
 	local n = getn(seen);
 	if n == 0 or type(AZS_WorldUnits) ~= "function" or type(AZS_ProjectWorldAnchors) ~= "function" then
 		return;
 	end
-	local units = AZS_WorldUnits(0);
+	local units = LW.WorldUnits();
 	if type(units) ~= "table" then
 		return;
 	end
-	local req, guids, unitName = {}, {}, {};
+	Empty(unitName);
+	local nr = 0;
+	local Info = LW.goblins and LW.goblins.GuidInfo;
 	for _, u in ipairs(units) do
-		local typ = type(u.guid) == "string" and LW.goblins and LW.goblins.GuidInfo and LW.goblins.GuidInfo(u.guid);
-		local creature = not typ or typ == "F130" or typ == "F150";
-		if not u.player and creature and type(u.guid) == "string" and getn(req) < 256 then
-			req[getn(req) + 1] = { anchorId = u.guid, attachment = "overhead" };
-			guids[getn(guids) + 1] = u.guid;
-			unitName[u.guid] = type(u.name) == "string" and u.name ~= "" and u.name or nil;
+		if nr >= 256 then
+			break;
+		end
+		local guid = u.guid;
+		if not u.player and type(guid) == "string" then
+			local typ = Info and Info(guid);
+			if not typ or typ == "F130" or typ == "F150" then
+				nr = nr + 1;
+				local r = reqRows[nr];
+				if not r then
+					r = {};
+					reqRows[nr] = r;
+				end
+				r.anchorId, r.attachment = guid, "overhead";
+				req[nr], guids[nr] = r, guid;
+				unitName[guid] = type(u.name) == "string" and u.name ~= "" and u.name or nil;
+			end
 		end
 	end
-	if getn(req) == 0 then
+	for i = getn(req), nr + 1, -1 do
+		req[i], guids[i] = nil, nil;
+	end
+	if nr == 0 then
 		return;
 	end
+	local d = Store();
+	local names = d.plateNames;
 	local res = AZS_ProjectWorldAnchors(req);
-	local heads = {};
+	local heads, nh = headRows, 0;
 	for i, e in ipairs(res and res.entries or {}) do
 		if e.state == "onScreen" and tonumber(e.x) and tonumber(e.y) then
-			heads[getn(heads) + 1] = { guid = guids[i], x = e.x, y = e.y, yd = tonumber(e.uiUnitsPerYard) or 10,
-				depth = tonumber(e.cameraDepth) or 0 };
+			nh = nh + 1;
+			local h = heads[nh];
+			if not h then
+				h = {};
+				heads[nh] = h;
+			end
+			local guid, yd = guids[i], tonumber(e.uiUnitsPerYard) or 10;
+			h.guid, h.x, h.y, h.depth = guid, e.x, e.y, tonumber(e.cameraDepth) or 0;
+			-- how far a plate may stand from it, and the name its plate must show (when known)
+			h.reachX, h.reachY = max(30, 1.5 * yd), max(60, 4 * yd);
+			local entry = EntryOf(guid);
+			h.known = unitName[guid] or (entry and names and names[tostring(entry)]) or nil;
 		end
 	end
-	local d = Store();
-	d.plateNames = d.plateNames or {};
-	local names = d.plateNames;
+	if not names then
+		names = {};
+		d.plateNames = names;
+	end
 	local off = plateOff or 0;
-	local pairsL, best, second = {}, {}, {};
+	local np = 0;
+	Empty(best);
+	Empty(second);
 	for pi, p in ipairs(seen) do
-		for hi, h in ipairs(heads) do
-			local dx, dy = p.x - h.x, p.y - h.y;
-			local reachX, reachY = max(30, 1.5 * h.yd), max(60, 4 * h.yd);
-			local entry = EntryOf(h.guid);
-			local known = unitName[h.guid] or (entry and names[tostring(entry)]);
-			if math.abs(dx) <= reachX and dy > -reachY / 2 and dy < reachY and (not known or known == p.name) then
+		local px, py, pname = p.x, p.y, p.name;
+		for hi = 1, nh do
+			local h = heads[hi];
+			local dx, dy = px - h.x, py - h.y;
+			local reachX, reachY, known = h.reachX, h.reachY, h.known;
+			if dx <= reachX and dx >= -reachX and dy > -reachY / 2 and dy < reachY and (not known or known == pname) then
 				local c = dx * dx + (dy - off) * (dy - off) + h.depth * 0.001;
-				pairsL[getn(pairsL) + 1] = { c = c, p = pi, h = hi, dy = dy };
+				np = np + 1;
+				local r = pairRows[np];
+				if not r then
+					r = {};
+					pairRows[np] = r;
+				end
+				r.c, r.p, r.h, r.dy = c, pi, hi, dy;
+				pairsL[np] = r;
 				if not best[pi] or c < best[pi] then
 					second[pi] = best[pi];
 					best[pi] = c;
@@ -1587,7 +1682,10 @@ MatchPlates = function(seen)
 			end
 		end
 	end
-	table.sort(pairsL, function(a, b) return a.c < b.c; end);
+	for i = getn(pairsL), np + 1, -1 do
+		pairsL[i] = nil;
+	end
+	table.sort(pairsL, CloserPair);
 	local takenP, takenH, sumDy, nClear, matched = {}, {}, 0, 0, 0;
 	local pr = run.probe;
 	pr.plateMatch = pr.plateMatch or { reads = 0, plates = 0, matched = 0, clear = 0 };
@@ -1885,11 +1983,11 @@ end
 
 -- Health, shield, damage taken, level, kills and gold, every 5 s of the run.
 local peakAt, peakRun, peak = nil, nil, 0; -- the 5 s step whose most enemies alive is kept, and that most
+local function Whole(v)
+	return floor((tonumber(v) or 0) + 0.5);
+end
 local function Vitals()
 	local r = AZS_RUN or {};
-	local function N(k)
-		return floor((tonumber(r[k]) or 0) + 0.5);
-	end
 	run.tlv = run.tlv or {};
 	local b = Bucket(PlayNow());
 	for i = getn(run.tlv) + 1, b - 1 do
@@ -1900,9 +1998,9 @@ local function Vitals()
 	if peakAt ~= b or peakRun ~= run then
 		peakAt, peakRun, peak = b, run, 0;
 	end
-	peak = max(peak, N("en"));
-	run.tlv[b] = string.format("%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d", N("hp"), N("hpm"), N("sh"), N("taken"), N("lvl"), N("kills"), N("gold"), N("bsh"),
-		N("en"), N("enm"), N("el"), peak, tonumber(run.xp) or 0);
+	peak = max(peak, Whole(r.en));
+	run.tlv[b] = string.format("%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d", Whole(r.hp), Whole(r.hpm), Whole(r.sh), Whole(r.taken), Whole(r.lvl),
+		Whole(r.kills), Whole(r.gold), Whole(r.bsh), Whole(r.en), Whole(r.enm), Whole(r.el), peak, tonumber(run.xp) or 0);
 	if (tonumber(r.endless) or 0) > 0 then
 		run.mode = "endless";
 	elseif (tonumber(r.hunt) or 0) > 0 then
@@ -1961,10 +2059,11 @@ Journal = function(prefix, msg)
 end
 CO.Journal = Journal;
 
+local GearLine, ArmorLine = OnBuild("gear"), OnBuild("armor");
 local HANDLE = {
 	AZSSPELLS = function(m) OnSpells(m); Gains("spell"); end, AZSSTATS = OnStats, AZSCARDS = OnCards, AZSCRITS = OnCrits, AZSDEATH = OnDeath, AZSUNITS = OnUnits,
 	AZSBUFFS = OnBuffs, AZSPLAYERBUFFS = OnPlayerBuffs, AZSDEBUFFS = OnDebuffs,
-	AZSGEAR = function(m) OnBuild("gear")(m); Gains("gear"); end, AZSARMOR = function(m) OnBuild("armor")(m); Gains("armor"); end, AZSPOWERS = OnBuild("powers"), AZSSET = OnBuild("set"),
+	AZSGEAR = function(m) GearLine(m); Gains("gear"); end, AZSARMOR = function(m) ArmorLine(m); Gains("armor"); end, AZSPOWERS = OnBuild("powers"), AZSSET = OnBuild("set"),
 	AZSTRINKET = OnBuild("trinket"),
 	AZSMETER = OnDamage, AZSHEAL = OnHeal, AZSBOSSDMG = OnBossDamage,
 	AZSGROUP = function(m) OnGroup(m, false); end, AZSGROUPHEAL = function(m) OnGroup(m, true); end,
@@ -1995,6 +2094,7 @@ CO.OnLine = OnLine;
 -- The projectiles the game shows (AZSEFFECT, up to 40 a second: too many to keep each): counted by
 -- effect and source, those with no parent (a cast's own, not an echo or a copy) apart, so a
 -- projectile skill's casts can be counted where its cooldown is too short to.
+local effOf, effN = nil, 0; -- how many kinds are kept, counted once for each run's list
 local function OnEffect(msg)
 	local e = Fields(msg);
 	if not e.id then
@@ -2004,13 +2104,16 @@ local function OnEffect(msg)
 	local k = tostring(e.effect or "?") .. "|" .. tostring(e.source or "");
 	local c = run.effects[k];
 	if not c then
-		local n = 0;
-		for _ in pairs(run.effects) do
-			n = n + 1;
+		if effOf ~= run.effects then
+			effOf, effN = run.effects, 0;
+			for _ in pairs(effOf) do
+				effN = effN + 1;
+			end
 		end
-		if n >= 200 then
+		if effN >= 200 then
 			return;
 		end
+		effN = effN + 1;
 		c = { n = 0, root = 0 };
 		run.effects[k] = c;
 	end
@@ -2278,7 +2381,7 @@ function CO.Probe(print)
 		for key, c in pairs(run.casts) do
 			local hits;
 			for _, x in ipairs(run.skills) do
-				if string.gsub(string.gsub(string.lower(tostring(x.name)), "[^%w ]", ""), " ", "_") == key then
+				if CastKey(x.name or "nil") == key then
 					hits = x.groups;
 				end
 			end

@@ -103,6 +103,12 @@ function SP.MapName(key)
 	return (m and m.name) or key;
 end
 
+-- Has that map anything kept? (Asked before SP.List, which makes a new empty list where there's nothing.)
+local function Kept(key)
+	local d = key and SP.DB();
+	return d and d.maps[key] and true or false;
+end
+
 -- A map's spots (made when `make`).
 function SP.List(key, make)
 	local d = SP.DB();
@@ -243,13 +249,13 @@ function SP.Nearest(key, x, y, reach)
 end
 
 -- What a spot shows: its own choice for a part, else your setting.
+local PART_KEY = { name = "spotsNames", icon = "spotsIcons", ring = "spotsRings", beam = "spotsBeams", dist = "spotsDist" };
 function SP.Shows(s, part)
 	if type(s.show) == "table" and s.show[part] ~= nil then
 		return s.show[part] and true or false;
 	end
 	local cfg = Cfg();
-	local k = ({ name = "spotsNames", icon = "spotsIcons", ring = "spotsRings", beam = "spotsBeams", dist = "spotsDist" })[part];
-	return cfg[k] and true or false;
+	return cfg[PART_KEY[part]] and true or false;
 end
 
 function SP.Color(s)
@@ -325,6 +331,25 @@ end
 
 -- The spots drawn this frame (what the tests read): { { id, ring, icon, name, beam, arrow } }.
 SP.drawn = {};
+local drawnRows = {};
+-- Each spot's words, made again only when one of them changes: its key for the ring, "12 yd", its name with that.
+local words = {};
+local function Words(s)
+	local id = s.id or "";
+	local w = words[id];
+	if not w then
+		w = { key = "lairwatch-spot-" .. id };
+		words[id] = w;
+	end
+	return w;
+end
+local function Yards(w, yd)
+	if w.yd ~= yd then
+		w.yd, w.ydText = yd, string.format("%d yd", yd);
+		w.both, w.arrow = nil, nil;
+	end
+	return w.ydText;
+end
 
 function SP.Frame()
 	local cfg = Cfg();
@@ -336,7 +361,7 @@ function SP.Frame()
 		return;
 	end
 	local key = SP.Here();
-	local list = key and SP.List(key);
+	local list = Kept(key) and SP.List(key);
 	if not list or table.getn(list) == 0 then
 		return;
 	end
@@ -362,8 +387,15 @@ function SP.Frame()
 			-- (the one picked in the settings shows even when it's off: faded, steady)
 			local a = alpha * ((s.on == false) and 0.45 or 1);
 			local z = tonumber(s.z) or hz;
-			local d = { id = s.id, alpha = a };
-			table.insert(drawn, d);
+			local w = Words(s);
+			local nd = table.getn(drawn) + 1;
+			local d = drawnRows[nd];
+			if not d then
+				d = {};
+				drawnRows[nd] = d;
+			end
+			d.id, d.alpha, d.ring, d.beam, d.icon, d.name, d.arrow = s.id, a, nil, nil, nil, nil, nil;
+			drawn[nd] = d;
 			if SP.Shows(s, "ring") then
 				local R = SP.Radius(s);
 				local st = styles[s.id];
@@ -374,7 +406,7 @@ function SP.Frame()
 				st.line[1], st.line[2], st.line[3], st.line[4] = c[1], c[2], c[3], 1;
 				st.fill[1], st.fill[2], st.fill[3], st.fill[4] = c[1], c[2], c[3], tonumber(cfg.spotsFill) or 0.18;
 				st.width = cfg.width or 2.5;
-				if not D.KeepRing or D.KeepRing("lairwatch-spot-" .. s.id, nil, s.x, s.y, z, R, a, st, 1, nil, editing and 1 or 0) == false then
+				if not D.KeepRing or D.KeepRing(w.key, nil, s.x, s.y, z, R, a, st, 1, nil, editing and 1 or 0) == false then
 					if D.Frame and D.Frame(FH, s.x, s.y, z, 6) then
 						D.TelCircle(FH, 0, 0, R, st, a, 1, nil);
 					end
@@ -401,8 +433,15 @@ function SP.Frame()
 					text = s.name;
 				end
 				if SP.Shows(s, "dist") then
-					local yd = string.format("%d yd", floor(dist + 0.5));
-					text = text and (text .. "  " .. yd) or yd;
+					local yd = Yards(w, floor(dist + 0.5));
+					if text then
+						if not w.both or w.bothName ~= text then
+							w.both, w.bothName = text .. "  " .. yd, text;
+						end
+						text = w.both;
+					else
+						text = yd;
+					end
 				end
 				if text then
 					local off = SP.Shows(s, "icon") and (iconSize / 2 + nameSize * 0.6 + 2) or 0;
@@ -411,7 +450,11 @@ function SP.Frame()
 				end
 			elseif cfg.spotsArrow and LW.EdgeArrow and dist > SP.Radius(s) then
 				-- off the screen: an arrow at its edge
-				LW.EdgeArrow(hx, hy, hz, s.x, s.y, z, string.format("%s %d yd", s.name or "Spot", floor(dist + 0.5)), c, a);
+				local yd = Yards(w, floor(dist + 0.5));
+				if not w.arrow or w.arrowName ~= s.name then
+					w.arrow, w.arrowName = (s.name or "Spot") .. " " .. yd, s.name;
+				end
+				LW.EdgeArrow(hx, hy, hz, s.x, s.y, z, w.arrow, c, a);
 				d.arrow = true;
 			end
 		end
@@ -494,11 +537,12 @@ local function Pin(i)
 	return p;
 end
 
+local NONE = {};
 function SP.Pins()
 	local cfg = Cfg();
 	local n = 0;
 	local key = SP.Here();
-	local list = key and cfg.enabled and cfg.spots ~= false and cfg.spotsMinimap ~= false and SP.List(key) or {};
+	local list = key and cfg.enabled and cfg.spots ~= false and cfg.spotsMinimap ~= false and Kept(key) and SP.List(key) or NONE;
 	local view = table.getn(list) > 0 and SP.MinimapView();
 	local hx, hy = nil, nil;
 	if view then
@@ -519,22 +563,28 @@ function SP.Pins()
 					n = n + 1;
 					local p = Pin(n);
 					local sz = editing and size * 1.5 or size;
-					p:SetWidth(sz);
-					p:SetHeight(sz);
-					p:ClearAllPoints();
-					p:SetPoint("CENTER", Minimap, "CENTER", x, y);
-					p.tex:SetTexture(IconPath(s.icon or "skull") or "Interface\\Buttons\\WHITE8X8");
+					if p.sz ~= sz then
+						p:SetWidth(sz);
+						p:SetHeight(sz);
+						p.sz = sz;
+					end
+					LW.Pin(p, "CENTER", Minimap, "CENTER", x, y);
+					local path = IconPath(s.icon or "skull") or "Interface\\Buttons\\WHITE8X8";
+					if p.path ~= path then
+						p.tex:SetTexture(path);
+						p.path = path;
+					end
 					local c = SP.Color(s);
-					p.glow:SetVertexColor(c[1], c[2], c[3], editing and 0.55 or 0);
+					LW.Shade(p.glow, c[1], c[2], c[3], editing and 0.55 or 0);
 					p.spot = s;
-					p:SetAlpha(far > r and 0.6 or 1);
-					p:Show();
+					LW.Look(p, far > r and 0.6 or 1, true);
+					LW.Seen(p, true);
 				end
 			end
 		end
 	end
 	for i = n + 1, table.getn(pins) do
-		pins[i]:Hide();
+		LW.Seen(pins[i], false);
 		pins[i].spot = nil;
 	end
 	SP.pinsShown = n;

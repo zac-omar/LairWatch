@@ -29,7 +29,7 @@ local sqrt, sin, cos, atan2, abs, min, max, floor, ceil = math.sqrt, math.sin, m
 	math.min, math.max, math.floor, math.ceil;
 local PI = math.pi;
 
-LW.VERSION = "1.34";
+LW.VERSION = "1.35";
 
 -- How far a new guardian's spot must be from the hero and from every lair held (tick_lairs' 50.0).
 local SPACING = 50;
@@ -133,6 +133,8 @@ local DEFAULTS = {
 	portalTextSize = 16,
 	portalAlpha = 1,
 	portalLocked = false,
+	goblinVeil = true,      -- the game's own full-screen overlay as you step into it (Goblins.lua; false: hidden)
+	goblinVeilBar = true,   -- and the loading bar on it, with or without the overlay
 	-- teleport portals (Portals.lua): a ring round each with its time until it moves you
 	teleRing = true,        -- a ring round each on the ground
 	teleRingYd = 4,         -- its radius
@@ -416,13 +418,18 @@ function LW.XPTracker()
 			end
 			return self.total / span * 60;
 		end
-		local sm, from = self.samples, nil;
-		for i = 1, #sm do
-			if now - sm[i][1] <= tonumber(over) then
-				from = sm[i];
-				break;
+		-- the first sample no older than that (they stand in order of time: halved down to it)
+		local sm, span = self.samples, tonumber(over);
+		local lo, hi = 1, #sm + 1;
+		while lo < hi do
+			local mid = floor((lo + hi) / 2);
+			if now - sm[mid][1] <= span then
+				hi = mid;
+			else
+				lo = mid + 1;
 			end
 		end
+		local from = sm[lo];
 		if not from or now - from[1] < 3 then
 			return nil;
 		end
@@ -448,13 +455,22 @@ local function Mix(a, b, w)
 	return a[1] + (b[1] - a[1]) * w, a[2] + (b[2] - a[2]) * w, a[3] + (b[3] - a[3]) * w;
 end
 
+-- (both made once for each second and each colour, then kept: the same few come every frame)
+local clocks = {};
 local function Clock(sec)
 	sec = max(0, ceil(sec));
-	return string.format("%d:%02d", floor(sec / 60), sec - 60 * floor(sec / 60));
+	local t = clocks[sec];
+	if not t then
+		t = string.format("%d:%02d", floor(sec / 60), sec - 60 * floor(sec / 60));
+		if sec <= 3600 then
+			clocks[sec] = t;
+		end
+	end
+	return t;
 end
 
 local function Hex(r, g, b)
-	return string.format("|cff%02x%02x%02x", floor(r * 255 + 0.5), floor(g * 255 + 0.5), floor(b * 255 + 0.5));
+	return LW.HexOf(floor(r * 255 + 0.5), floor(g * 255 + 0.5), floor(b * 255 + 0.5));
 end
 
 -- The run clock (it stands still in pauses and level-up choices), or nil before the first.
@@ -587,6 +603,8 @@ end
 -- arena (a moment with no such row on the map loses nothing); else through your own place and
 -- GetPlayerMapPosition, when that answers for this map (the centre within 400 yd of you).
 local centres = {};
+local NONE = {};
+local keyMap, keyX, keyY, keyText; -- the key made last, and what of
 local function ArenaCentre()
 	if S.test then
 		return S.test.cx, S.test.cy, nil, "test";
@@ -599,7 +617,11 @@ local function ArenaCentre()
 	if not (acx and acy) then
 		return nil;
 	end
-	local key = string.format("%s:%.4f,%.4f", tostring(z.map), acx, acy);
+	if not keyText or keyMap ~= z.map or keyX ~= acx or keyY ~= acy then
+		keyMap, keyX, keyY = z.map, acx, acy;
+		keyText = string.format("%s:%.4f,%.4f", tostring(z.map), acx, acy);
+	end
+	local key = keyText;
 	local a = DataArena(acx, acy);
 	if a then
 		return a.x, a.y, a, key;
@@ -608,8 +630,8 @@ local function ArenaCentre()
 	if not (mw and mh and mw > 0 and mh > 0) then
 		return nil;
 	end
-	for _, list in ipairs({ AZS_LAIRS or {}, AZS_CHESTS or {} }) do
-		for _, row in ipairs(list) do
+	for pass = 1, 2 do
+		for _, row in ipairs((pass == 1 and AZS_LAIRS or pass == 2 and AZS_CHESTS) or NONE) do
 			if type(row) == "table" then
 				local x, y, mx, my = tonumber(row.x), tonumber(row.y), tonumber(row.mx), tonumber(row.my);
 				if x and y and mx and my and mx >= 0 and my >= 0 then
@@ -668,6 +690,7 @@ local function NoteRadius(home)
 	local radii = Radii(key);
 	local d = Dist(home.x, home.y, cx, cy);
 	table.insert(radii, d);
+	S.radiiMid = nil; -- (RingRadius works its middle out again)
 	-- where on the ring it came, kept per arena across runs (the ground rules out some stretches)
 	if not S.test then
 		DB.spots = DB.spots or {};
@@ -710,12 +733,16 @@ local function RingRadius()
 		local r = DataRing(a);
 		return r, r and "data" or nil;
 	end
-	local list = {};
-	for i = 1, n do
-		list[i] = radii[i];
+	-- (their middle, kept until another lair is seen)
+	if not S.radiiMid or S.radiiOf ~= radii or S.radiiN ~= n then
+		local list = {};
+		for i = 1, n do
+			list[i] = radii[i];
+		end
+		table.sort(list);
+		S.radiiMid, S.radiiOf, S.radiiN = list[floor((n + 1) / 2)], radii, n;
 	end
-	table.sort(list);
-	return list[floor((n + 1) / 2)], "seen";
+	return S.radiiMid, "seen";
 end
 
 -- ─── the leash: set, or seen ─────────────────────────────────────────────────────────────────
@@ -875,20 +902,24 @@ local function Sync()
 	end
 end
 
+-- The time now and the time the lairs' line came, on the same clock (the run's, else the client's).
+local function LineClock()
+	if S.test then
+		return GetTime(), S.test.start;
+	end
+	local now, at = RunClock(), S.clockAt;
+	if not (now and at) then
+		now, at = GetTime(), S.timeAt;
+	end
+	return now, at;
+end
+
 -- Seconds until an empty lair takes its next guardian (counted down from its line on the run clock).
 local function Remaining(rec)
 	if not rec.left then
 		return nil;
 	end
-	local now, at;
-	if S.test then
-		now, at = GetTime(), S.test.start;
-	else
-		now, at = RunClock(), S.clockAt;
-		if not (now and at) then
-			now, at = GetTime(), S.timeAt;
-		end
-	end
+	local now, at = LineClock();
 	if not (now and at) then
 		return rec.left;
 	end
@@ -898,12 +929,17 @@ LW.Remaining = Remaining;
 
 -- The empty lair whose guardian comes first, and in how long.
 local function Soonest()
-	local best, left;
+	-- (all of them on one reading of the clock)
+	local best, left, now, at, read;
 	for _, index in ipairs(S.order) do
 		local rec = S.lairs[index];
-		if rec and rec.state == "empty" then
-			local l = Remaining(rec);
-			if l and (not left or l < left) then
+		if rec and rec.state == "empty" and rec.left then
+			if not read then
+				read = true;
+				now, at = LineClock();
+			end
+			local l = (now and at) and max(0, rec.left - (now - at)) or rec.left;
+			if not left or l < left then
 				best, left = rec, l;
 			end
 		end
@@ -913,6 +949,7 @@ end
 LW.Soonest = Soonest;
 
 -- Each guardian's guid (its lair's id is the guid's low 24 bits), twice a second.
+local GUARDIANS = { kinds = { "guardian" } };
 local function RefreshGuids()
 	local now = GetTime();
 	if now - S.guidsAt < 0.5 then
@@ -925,7 +962,7 @@ local function RefreshGuids()
 	if type(AZS_GetWorldAnchors) ~= "function" then
 		return;
 	end
-	local res = AZS_GetWorldAnchors({ kinds = { "guardian" } }, nil, 32);
+	local res = AZS_GetWorldAnchors(GUARDIANS, nil, 32);
 	local list = type(res) == "table" and res.entries;
 	if type(list) ~= "table" then
 		return;
@@ -1181,15 +1218,16 @@ end
 local function Allowed(px, py, ok)
 	local s2 = SPACING * SPACING;
 	local n, nl = 0, 0;
+	local xs, ys, heldOk, seenOk = SP.xs, SP.ys, SP.heldOk, SP.learned and SP.seenOk;
 	for i = 1, RING_N do
-		local good = SP.heldOk[i];
+		local good = heldOk[i];
 		if good then
-			local dx, dy = SP.xs[i] - px, SP.ys[i] - py;
+			local dx, dy = xs[i] - px, ys[i] - py;
 			good = dx * dx + dy * dy >= s2;
 		end
 		if good then
 			n = n + 1;
-			if SP.learned and SP.seenOk[i] then
+			if seenOk and seenOk[i] then
 				nl = nl + 1;
 			end
 		end
@@ -1212,7 +1250,16 @@ LW.Allowed = Allowed;
 -- top 1 - 0.1^(1/TRIES) of points by that distance; into SP.likely), its reach either side of the
 -- best in yards, and whether the ring is so even round you that the best isn't pinned (you stand at
 -- its middle with no lair held). Worked out again only as you move a yard.
+local farthest; -- the distances being sorted (SP.fc)
+local function Farther(a, b)
+	return farthest[a] > farthest[b];
+end
 local function Predict(px, py)
+	-- (standing still: the same as last time)
+	if SP.pkey and SP.ppx == px and SP.ppy == py and SP.pgen == SP.key then
+		return SP.pbest, SP.pspread, SP.pflat;
+	end
+	SP.ppx, SP.ppy, SP.pgen = px, py, SP.key;
 	local key = string.format("%.0f,%.0f;", px, py) .. SP.key;
 	if SP.pkey == key then
 		return SP.pbest, SP.pspread, SP.pflat;
@@ -1220,11 +1267,15 @@ local function Predict(px, py)
 	SP.pkey = key;
 	local c, order, held = SP.fc, SP.order, SP.held;
 	local lo, hi, bi;
+	local fx, fy, nh = SP.fx, SP.fy, #held;
 	for j = 1, FINE_N do
-		local x, y = SP.fx[j], SP.fy[j];
+		local x, y = fx[j], fy[j];
 		local v = Dist(x, y, px, py);
-		for k = 1, #held do
-			v = min(v, Dist(x, y, held[k].x, held[k].y));
+		for k = 1, nh do
+			local d = Dist(x, y, held[k].x, held[k].y);
+			if d < v then
+				v = d;
+			end
 		end
 		c[j] = v;
 		order[j] = j;
@@ -1235,9 +1286,8 @@ local function Predict(px, py)
 			lo = v;
 		end
 	end
-	table.sort(order, function(a, b)
-		return c[a] > c[b];
-	end);
+	farthest = c;
+	table.sort(order, Farther);
 	local k = ceil(FINE_N * (1 - 0.1 ^ (1 / TRIES)));
 	local spread = 0;
 	for j = 1, FINE_N do
@@ -1261,14 +1311,15 @@ LW.Predict = Predict;
 local function SpawnDistance(px, py)
 	local s2 = SPACING * SPACING;
 	local sum, n, suml, nl = 0, 0, 0, 0;
+	local xs, ys, heldOk, seenOk = SP.xs, SP.ys, SP.heldOk, SP.learned and SP.seenOk;
 	for i = 1, RING_N do
-		if SP.heldOk[i] then
-			local dx, dy = SP.xs[i] - px, SP.ys[i] - py;
+		if heldOk[i] then
+			local dx, dy = xs[i] - px, ys[i] - py;
 			local d2 = dx * dx + dy * dy;
 			if d2 >= s2 then
 				local d = sqrt(d2);
 				sum, n = sum + d, n + 1;
-				if SP.learned and SP.seenOk[i] then
+				if seenOk and seenOk[i] then
 					suml, nl = suml + d, nl + 1;
 				end
 			end
@@ -1281,11 +1332,16 @@ local function SpawnDistance(px, py)
 		return sum / n, false;
 	end
 	local best, bx, by;
+	local held = SP.held;
+	local nh = #held;
 	for i = 1, RING_N do
-		local x, y = SP.xs[i], SP.ys[i];
+		local x, y = xs[i], ys[i];
 		local c = Dist(x, y, px, py);
-		for j = 1, #SP.held do
-			c = min(c, Dist(x, y, SP.held[j].x, SP.held[j].y));
+		for j = 1, nh do
+			local d = Dist(x, y, held[j].x, held[j].y);
+			if d < c then
+				c = d;
+			end
 		end
 		if not best or c > best then
 			best, bx, by = c, x, y;
@@ -1482,8 +1538,9 @@ end
 -- The stretches of the ring in SP.ok: { first point, length } each; and whether it's all of it.
 local function Stretches()
 	local segs, start = {}, nil;
+	local allowed = SP.ok;
 	for i = 1, RING_N do
-		if not SP.ok[i] then
+		if not allowed[i] then
 			start = i;
 			break;
 		end
@@ -1493,9 +1550,9 @@ local function Stretches()
 	end
 	local i, seen = start, 0;
 	while seen < RING_N do
-		if SP.ok[i] then
+		if allowed[i] then
 			local first, len = i, 0;
-			while SP.ok[i] and seen < RING_N do
+			while allowed[i] and seen < RING_N do
 				len, seen = len + 1, seen + 1;
 				i = i % RING_N + 1;
 			end
@@ -1803,11 +1860,32 @@ local function Row(i)
 	return row;
 end
 
+-- The box's pieces are written only here, ten times a second, so each keeps what it was last sent
+-- and gets only what changed (Draw.lua: Say, Tint, Shade, Seen; At and Size below).
+local Say, Tint, Shade, SeenOn = LW.Say, LW.Tint, LW.Shade, LW.Seen;
+local function At(r, point, x, y)
+	if r.atX ~= x or r.atY ~= y then
+		r:ClearAllPoints();
+		r:SetPoint(point, panel, point, x, y);
+		r.atX, r.atY = x, y;
+	end
+end
+local function Size(r, w, h)
+	if r.sizeW ~= w then
+		r:SetWidth(w);
+		r.sizeW = w;
+	end
+	if r.sizeH ~= h then
+		r:SetHeight(h);
+		r.sizeH = h;
+	end
+end
+
 local function HideRow(row)
-	row.left:Hide();
-	row.right:Hide();
-	row.bar:Hide();
-	row.barBg:Hide();
+	SeenOn(row.left, false);
+	SeenOn(row.right, false);
+	SeenOn(row.bar, false);
+	SeenOn(row.barBg, false);
 end
 
 local function SavePanel()
@@ -1839,7 +1917,6 @@ local function ApplyPanel()
 	panel.title:SetFont(BOX_FONT, (CFG.boxFontSize or 11) + 2);
 	panel.headLeft:SetFont(BOX_FONT, (CFG.boxFontSize or 11) + 1, "OUTLINE");
 	panel.headRight:SetFont(BOX_FONT, CFG.boxHeadSize or 20, "OUTLINE");
-	panel.font = nil;   -- the rows take their type again on the next update
 	local pad = max(0, min(20, CFG.boxPad or 10));
 	panel.title:ClearAllPoints();
 	panel.title:SetPoint("TOPLEFT", panel, "TOPLEFT", max(0, pad - 1), -max(1, pad - 3));
@@ -1886,7 +1963,13 @@ end);
 
 -- The lairs in the box's order: by number, or by what comes first (awake, then asleep nearest,
 -- then empty soonest).
-local sorted, sortKey = {}, setmetatable({}, { __mode = "k" });
+local sorted = {};
+local function Before(a, b)
+	if a.sortKey == b.sortKey then
+		return (a.index or 0) < (b.index or 0);
+	end
+	return a.sortKey < b.sortKey;
+end
 local function Ordered(hero)
 	for i = #sorted, 1, -1 do
 		sorted[i] = nil;
@@ -1898,50 +1981,63 @@ local function Ordered(hero)
 			table.insert(sorted, rec);
 			if CFG.boxSort == "time" then
 				if rec.state == "awake" then
-					sortKey[rec] = -1e6;
+					rec.sortKey = -1e6;
 				elseif rec.state == "asleep" then
 					local d = hero and rec.home and Dist(hero.x, hero.y, rec.home.x, rec.home.y);
-					sortKey[rec] = -1e5 + (d or 1e4);
+					rec.sortKey = -1e5 + (d or 1e4);
 				else
-					sortKey[rec] = Remaining(rec) or 1e6;
+					rec.sortKey = Remaining(rec) or 1e6;
 				end
 			else
-				sortKey[rec] = rec.index or index;
+				rec.sortKey = rec.index or index;
 			end
 		end
 	end
-	table.sort(sorted, function(a, b)
-		if sortKey[a] == sortKey[b] then
-			return (a.index or 0) < (b.index or 0);
-		end
-		return sortKey[a] < sortKey[b];
-	end);
+	table.sort(sorted, Before);
 	return sorted;
 end
 
 local function SetBar(row, y, frac, c, w)
 	if not frac then
-		row.bar:Hide();
-		row.barBg:Hide();
+		SeenOn(row.bar, false);
+		SeenOn(row.barBg, false);
 		return 0;
 	end
 	local h = CFG.boxBarHeight or 4;
 	local pad = max(0, min(20, CFG.boxPad or 10));
 	local inner = w - 2 * pad;
-	row.barBg:ClearAllPoints();
-	row.barBg:SetPoint("TOPLEFT", panel, "TOPLEFT", pad, y);
-	row.barBg:SetWidth(inner);
-	row.barBg:SetHeight(h);
-	row.barBg:SetVertexColor(0, 0, 0, 0.5);
-	row.barBg:Show();
+	At(row.barBg, "TOPLEFT", pad, y);
+	Size(row.barBg, inner, h);
+	Shade(row.barBg, 0, 0, 0, 0.5);
+	SeenOn(row.barBg, true);
 	local f = max(0, min(1, frac));
-	row.bar:ClearAllPoints();
-	row.bar:SetPoint("TOPLEFT", panel, "TOPLEFT", pad, y);
-	row.bar:SetWidth(max(1, inner * f));
-	row.bar:SetHeight(h);
-	row.bar:SetVertexColor(c[1], c[2], c[3], 0.9);
-	row.bar:Show();
+	At(row.bar, "TOPLEFT", pad, y);
+	Size(row.bar, max(1, inner * f), h);
+	Shade(row.bar, c[1], c[2], c[3], 0.9);
+	SeenOn(row.bar, true);
 	return h + 2;
+end
+
+-- One line of the box: its name in its colour, its time or state, and its bar.
+local box = { n = 0, y = 0 };
+local function Put(name, status, c, frac, barC)
+	local n = box.n + 1;
+	box.n = n;
+	local row = Row(n);
+	local fs, ts, pad, y = box.fs, box.ts, box.pad, box.y;
+	if row.fs ~= fs or row.ts ~= ts then
+		row.left:SetFont(BOX_FONT, fs);
+		row.right:SetFont(BOX_FONT, ts, "OUTLINE");
+		row.fs, row.ts = fs, ts;
+	end
+	At(row.left, "TOPLEFT", pad, y - max(0, ts - fs) / 2);
+	At(row.right, "TOPRIGHT", -pad, y);
+	Say(row.left, Hex(c[1], c[2], c[3]) .. name .. "|r");
+	Say(row.right, status);
+	SeenOn(row.left, true);
+	SeenOn(row.right, true);
+	y = y - box.rowH;
+	box.y = y - SetBar(row, y + 1, CFG.boxBars ~= false and frac or nil, barC or c, box.w);
 end
 
 local function UpdatePanel()
@@ -1972,10 +2068,10 @@ local function UpdatePanel()
 	local y = -max(1, pad - 3);
 	-- the title
 	if CFG.boxTitle ~= false then
-		panel.title:Show();
+		SeenOn(panel.title, true);
 		y = y - (fs + 6);
 	else
-		panel.title:Hide();
+		SeenOn(panel.title, false);
 	end
 	local hero = ReadHero() and S.hero;
 	local now = GetTime();
@@ -1985,42 +2081,20 @@ local function UpdatePanel()
 	if CFG.boxNext ~= false and headLeft then
 		local soon = headLeft <= (CFG.nextTimerSoon or 10);
 		local c = soon and COLOR.timerSoon or COLOR.timer;
-		panel.headLeft:ClearAllPoints();
-		panel.headLeft:SetPoint("TOPLEFT", panel, "TOPLEFT", pad, y - 4);
-		panel.headLeft:SetText("Next guardian");
-		panel.headLeft:SetTextColor(c[1], c[2], c[3], 1);
-		panel.headRight:ClearAllPoints();
-		panel.headRight:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -pad, y);
-		panel.headRight:SetText(Clock(headLeft));
-		panel.headRight:SetTextColor(c[1], c[2], c[3], 1);
-		panel.headLeft:Show();
-		panel.headRight:Show();
+		At(panel.headLeft, "TOPLEFT", pad, y - 4);
+		Say(panel.headLeft, "Next guardian");
+		Tint(panel.headLeft, c[1], c[2], c[3], 1);
+		At(panel.headRight, "TOPRIGHT", -pad, y);
+		Say(panel.headRight, Clock(headLeft));
+		Tint(panel.headRight, c[1], c[2], c[3], 1);
+		SeenOn(panel.headLeft, true);
+		SeenOn(panel.headRight, true);
 		y = y - ((CFG.boxHeadSize or 20) + 6);
 	else
-		panel.headLeft:Hide();
-		panel.headRight:Hide();
+		SeenOn(panel.headLeft, false);
+		SeenOn(panel.headRight, false);
 	end
-	local refont = panel.font ~= fs .. ":" .. ts;
-	panel.font = fs .. ":" .. ts;
-	local n = 0;
-	local function Put(name, status, c, frac, barC)
-		n = n + 1;
-		local row = Row(n);
-		if refont then
-			row.left:SetFont(BOX_FONT, fs);
-			row.right:SetFont(BOX_FONT, ts, "OUTLINE");
-		end
-		row.left:ClearAllPoints();
-		row.left:SetPoint("TOPLEFT", panel, "TOPLEFT", pad, y - max(0, ts - fs) / 2);
-		row.right:ClearAllPoints();
-		row.right:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -pad, y);
-		row.left:SetText(Hex(c[1], c[2], c[3]) .. name .. "|r");
-		row.right:SetText(status);
-		row.left:Show();
-		row.right:Show();
-		y = y - rowH;
-		y = y - SetBar(row, y + 1, CFG.boxBars ~= false and frac or nil, barC or c, w);
-	end
+	box.n, box.y, box.w, box.pad, box.rowH, box.fs, box.ts = 0, y, w, pad, rowH, fs, ts;
 	for _, rec in ipairs(Ordered(hero)) do
 		local index = rec.index;
 		local name, status, c, frac, barC;
@@ -2076,10 +2150,14 @@ local function UpdatePanel()
 		end
 		Put(e[1], status, c, e[4], c);
 	end
-	for i = n + 1, #panel.rows do
+	for i = box.n + 1, #panel.rows do
 		HideRow(panel.rows[i]);
 	end
-	panel:SetHeight(-y + max(1, pad - 4));
+	local tall = -box.y + max(1, pad - 4);
+	if box.tall ~= tall then
+		panel:SetHeight(tall);
+		box.tall = tall;
+	end
 end
 LW.UpdatePanel = UpdatePanel;
 
@@ -2168,6 +2246,7 @@ local function Help()
 	Print(string.format("  splits [lock | unlock | reset] — the splits window %s; pb [clear] — your best runs", OnOff(CFG.splitsShow)));
 	Print("  dps [probe | clear] — the damage log: this run so far, what the client lets it see, or forget every run");
 	Print("  again — restart the run (ends it as a loss and starts it over); a key for it is in Key Bindings > Lair Watch");
+	Print("  gear [debug] — a code with everything your hero wears, to copy into a gear planner; debug shows the game's lines it's made from");
 	Print("  edit — edit mode: a grid, and a box over each frame to move it, resize the windows from their corner; Done or Esc leaves it");
 	Print("  pull — the out-of-reach countdown: the time it uses, and how long your pulls took");
 	Print("  portal — the goblin portal: where it is, its height and how it was found, and what stands on it");
@@ -2423,6 +2502,10 @@ SlashCmdList["LAIRWATCH"] = function(msg)
 	elseif cmd == "cards" or cmd == "card" then
 		if LW.cards then
 			LW.cards.Status(Print);
+		end
+	elseif cmd == "gear" then
+		if LW.gear then
+			LW.gear.Slash(arg);
 		end
 	elseif cmd == "edit" then
 		if LW.edit then

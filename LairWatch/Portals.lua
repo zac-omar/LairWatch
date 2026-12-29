@@ -26,6 +26,7 @@
 
 LairWatch = LairWatch or {};
 local LW = LairWatch;
+local Say, Tint, Shade, SeenOn = LW.Say, LW.Tint, LW.Shade, LW.Seen; -- (Draw.lua: only what changed is sent)
 local PR = {};
 LW.portals = PR;
 
@@ -67,11 +68,14 @@ local function RunNow()
 	return (LW.RunClock and LW.RunClock()) or nil;
 end
 
+-- (a row's key never changes: made once, kept on it)
 local function GateKey(g)
-	if g.id and g.id ~= "" then
-		return "g:" .. g.id;
+	local k = g.key;
+	if not k then
+		k = (g.id and g.id ~= "") and ("g:" .. g.id) or string.format("g:%.0f:%.0f", g.x or 0, g.y or 0);
+		g.key = k;
 	end
-	return string.format("g:%.0f:%.0f", g.x or 0, g.y or 0);
+	return k;
 end
 -- Timed only when it came while this addon watched (not when found standing after a /reload).
 local function Watching()
@@ -326,7 +330,7 @@ PR.RiftBoss = RiftBoss;
 -- 15 yd (a flyer or one on a ledge doesn't pull it), and how many there were.
 local NEAR_YD, NEAR_MOST = 15, 5;
 local function NearZ(x, y)
-	local units = type(AZS_WorldUnits) == "function" and AZS_WorldUnits(0);
+	local units = LW.WorldUnits();
 	if type(units) ~= "table" then
 		return nil;
 	end
@@ -581,7 +585,7 @@ PR.RANK = RANK;
 -- The creatures round (x, y) within NEAR_YD: their median height, how many, and a plane fitted
 -- through them evaluated at (x, y) (nil unless 4 or more spread round it agree within 3 yd).
 local function NearFit(x, y)
-	local units = type(AZS_WorldUnits) == "function" and AZS_WorldUnits(0);
+	local units = LW.WorldUnits();
 	if type(units) ~= "table" then
 		return nil;
 	end
@@ -683,7 +687,7 @@ local function OnSpot(x, y)
 			best, bestD = g, d;
 		end
 	end
-	local units = type(AZS_WorldUnits) == "function" and AZS_WorldUnits(0);
+	local units = LW.WorldUnits();
 	if type(units) == "table" then
 		for i = 1, table.getn(units) do
 			local u = units[i];
@@ -908,7 +912,12 @@ function PR.Teleports()
 	else
 		for _, mk in ipairs(tele) do
 			local x, y = PR.MapToWorld(mk.mx, mk.my);
-			local t = seenT["m:" .. MarkKey(mk)];
+			local k = mk.key; -- (a mark read from the line keeps its place: its key is made once)
+			if not k then
+				k = "m:" .. MarkKey(mk);
+				mk.key = k;
+			end
+			local t = seenT[k];
 			local z = t and x and Height(t, x, y) or nil;
 			table.insert(out, { x = t and t.hx or x, y = t and t.hy or y, z = z, mx = mk.mx, my = mk.my, left = TeleLeft(t) });
 		end
@@ -1155,15 +1164,14 @@ local function Target(cfg)
 	return nil;
 end
 
-local lastKey;
+local laidArrow, laidSize, laidText;
 local function Lay(cfg, arrowOn)
 	local size = cfg.portalSize or 64;
 	local ts = cfg.portalTextSize or 16;
-	local key = (arrowOn and 1 or 0) .. ":" .. size .. ":" .. ts .. ":" .. tostring(cfg.portalLabel) .. ":" .. tostring(cfg.portalDist);
-	if key == lastKey then
+	if arrowOn == laidArrow and size == laidSize and ts == laidText then
 		return;
 	end
-	lastKey = key;
+	laidArrow, laidSize, laidText = arrowOn, size, ts;
 	F.time:SetFont(FONT, ts * (arrowOn and 1 or 1.4), "OUTLINE");
 	F.label:ClearAllPoints();
 	F.time:ClearAllPoints();
@@ -1210,6 +1218,7 @@ local function Update(elapsed)
 		local tex = (LW.POINTER_TEXTURES and LW.POINTER_TEXTURES[cfg.portalStyle or "gold"]) or (LW.POINTER_TEXTURES and LW.POINTER_TEXTURES.gold);
 		if tex and F.tex ~= tex then
 			F.arrow:SetTexture(tex);
+			F.arrow.vr = nil; -- (its colour sent again on a new image)
 			F.tex, F.k = tex, nil;
 		end
 		local want = LW.ScreenAngle and LW.ScreenAngle(hero.x, hero.y, hero.z, t.x, t.y, t.z);
@@ -1228,31 +1237,30 @@ local function Update(elapsed)
 	local soon = left and left <= PR.SOON;
 	local c = soon and LW.COLOR.portalSoon or (name == "Teleport portal" and LW.COLOR.teleport)
 		or (name and string.find(name, "goblin") and LW.COLOR.goblin) or LW.COLOR.portal;
-	F.arrow:SetVertexColor(c[1], c[2], c[3], 1);
+	Shade(F.arrow, c[1], c[2], c[3], 1);
 	if cfg.portalLabel then
-		F.label:SetText(name);
-		F.label:SetTextColor(c[1], c[2], c[3], 1);
-		F.label:Show();
+		Say(F.label, name);
+		Tint(F.label, c[1], c[2], c[3], 1);
+		SeenOn(F.label, true);
 	else
-		F.label:Hide();
+		SeenOn(F.label, false);
 	end
 	if cfg.portalTimer and left then
-		F.time:SetText(LW.Clock(left));
-		F.time:SetTextColor(c[1], c[2], c[3], 1);
-		F.time:Show();
+		Say(F.time, LW.Clock(left));
+		Tint(F.time, c[1], c[2], c[3], 1);
+		SeenOn(F.time, true);
 	else
-		F.time:SetText("");
-		F.time:Hide();
+		Say(F.time, "");
+		SeenOn(F.time, false);
 	end
 	if cfg.portalDist and hero and t.x then
 		local dx, dy = hero.x - t.x, hero.y - t.y;
-		F.dist:SetText(string.format("%d yd", floor(sqrt(dx * dx + dy * dy) + 0.5)));
-		F.dist:Show();
+		LW.SayYards(F.dist, floor(sqrt(dx * dx + dy * dy) + 0.5));
+		SeenOn(F.dist, true);
 	else
-		F.dist:Hide();
+		SeenOn(F.dist, false);
 	end
-	F:SetAlpha(cfg.portalAlpha or 1);
-	F:EnableMouse(not cfg.portalLocked);
+	LW.Look(F, cfg.portalAlpha or 1, not cfg.portalLocked);
 	if not F:IsShown() then
 		F:Show();
 	end

@@ -319,24 +319,31 @@ local function HeroClass()
 end
 TL.HeroClass = HeroClass;
 
+local talentsOf = {};    -- the build read last: its class, text, and the game's trees and reader for it
 local function ReadTalents(class)
 	local t = have.talents;
+	local build;
+	if class and type(GetCVar) == "function" then
+		if type(RegisterCVar) == "function" then
+			pcall(RegisterCVar, "azsTalents" .. class, "");
+		end
+		local ok, text = pcall(GetCVar, "azsTalents" .. class);
+		build = ok and type(text) == "string" and text or "";
+	end
+	local trees = type(AZS_TALENT_TREES) == "table" and AZS_TALENT_TREES[class or ""];
+	local codec = type(AZS_TALENT_BUILD) == "table" and AZS_TALENT_BUILD.parse;
+	-- (the same build as a second ago: its talents stand)
+	local of = talentsOf;
+	if build and of.build == build and of.class == class and of.trees == trees and of.codec == codec then
+		return;
+	end
+	of.build, of.class, of.trees, of.codec = build, class, trees, codec;
 	for k in pairs(t) do
 		t[k] = nil;
 	end
-	if not class or type(GetCVar) ~= "function" then
+	if not build or build == "" then
 		return;
 	end
-	if type(RegisterCVar) == "function" then
-		pcall(RegisterCVar, "azsTalents" .. class, "");
-	end
-	local ok, build = pcall(GetCVar, "azsTalents" .. class);
-	build = ok and type(build) == "string" and build or "";
-	if build == "" then
-		return;
-	end
-	local trees = type(AZS_TALENT_TREES) == "table" and AZS_TALENT_TREES[class];
-	local codec = type(AZS_TALENT_BUILD) == "table" and AZS_TALENT_BUILD.parse;
 	if type(trees) == "table" and type(codec) == "function" then
 		local okp, ranks = pcall(codec, class, build);
 		if okp and type(ranks) == "table" then
@@ -756,7 +763,8 @@ local function Refresh(now)
 			end
 		end
 	end
-	ReadTalents(HeroClass());
+	local class = HeroClass();
+	ReadTalents(class);
 	ReadSets();
 	have.gear = type(AZS_GEAR) == "table" and AZS_GEAR or {};
 	have.area = ReadArea();
@@ -773,7 +781,7 @@ local function Refresh(now)
 		local yes;
 		if def.range then
 			-- a spell's range ring: while it's in your spells (a set's: while you wear it)
-			if (def.anyClass or def.class == HeroClass()) and (not def.spell or sp[def.spell] ~= nil)
+			if (def.anyClass or def.class == class) and (not def.spell or sp[def.spell] ~= nil)
 				and (not def.own or Owns(def.own)) then
 				table.insert(ranges, def);
 			end
@@ -1117,8 +1125,7 @@ end
 -- (1.39.02) The enemies round you (AZS_WorldUnits), for where a beast is sent: the nearest one within
 -- `reach`, and the middle of the largest group (the most enemies within `radius` of one of them).
 local function Enemies()
-	local units = type(AZS_WorldUnits) == "function" and AZS_WorldUnits(0);
-	return type(units) == "table" and units or nil;
+	return LW.WorldUnits();
 end
 local function NearestPoint(reach)
 	local units = Enemies();
@@ -1239,15 +1246,7 @@ OnCast = function(key, at, now, free)
 					local t = clock - max(0, now - at);
 					local pv = linkPrev[def.id];
 					if pv and t - pv.at <= (def.seal or 8) and t >= pv.at then
-						local list = lines[def.id];
-						if not list then
-							list = {};
-							lines[def.id] = list;
-						end
-						if getn(list) >= 8 then
-							table.remove(list, 1);
-						end
-						table.insert(list, { at = t, x = pv.x, y = pv.y, z = pv.z, x2 = x, y2 = y, z2 = z });
+						PushLine(def, { at = t, x = pv.x, y = pv.y, z = pv.z, x2 = x, y2 = y, z2 = z });
 					end
 					linkPrev[def.id] = { at = t, x = x, y = y, z = z };
 				end
@@ -1256,15 +1255,7 @@ OnCast = function(key, at, now, free)
 				local x, y, z = HeroAt(at);
 				local h = hitCast[key];
 				if x then
-					local list = lines[def.id];
-					if not list then
-						list = {};
-						lines[def.id] = list;
-					end
-					if getn(list) >= 8 then
-						table.remove(list, 1);
-					end
-					table.insert(list, { at = clock - max(0, now - at), x = x, y = y, z = z or hero.z or 0,
+					PushLine(def, { at = clock - max(0, now - at), x = x, y = y, z = z or hero.z or 0,
 						h = h, hAt = h and h.at == at and at or nil });
 				end
 			end
@@ -1274,9 +1265,7 @@ end
 
 -- ─── the combat log: your hits, ticks, heals and kills ─────────────────────────────────────────
 
-local function Norm(s)
-	return string.lower((string.gsub(tostring(s or ""), "[^%w]", "")));
-end
+local Norm = LW.Norm;
 
 -- def.by / def.byNames (and dot / dotNames) as sets, made once.
 local function Set(def, ids, names, into)
@@ -1571,7 +1560,7 @@ local function NearestAngle(now)
 	if now - nearest.at >= 0.1 then
 		nearest.at = now;
 		nearest.ang = nil;
-		local units = type(AZS_WorldUnits) == "function" and AZS_WorldUnits(0);
+		local units = LW.WorldUnits();
 		if type(units) == "table" and hero.x then
 			local bd;
 			for i = 1, getn(units) do
@@ -1734,8 +1723,9 @@ TL.HitKind = HitKind;
 
 -- (1.39.04) The last feed events for your watched spells, as they came (/lairs tele feed), for a
 -- report from the game: what the server says of each hit.
+-- Only what each says is kept, in rows used again; TL.Feed writes them out when asked.
 local feedLog, FEEDLOG = {}, 40;
-TL.feedLog = feedLog;
+local feedN = 0; -- how many came in all (row (n - 1) % FEEDLOG + 1 holds the nth)
 function TL.LogEvent(e, now)
 	if type(e) ~= "table" then
 		return;
@@ -1746,14 +1736,22 @@ function TL.LogEvent(e, now)
 	if not watched then
 		return;
 	end
-	if getn(feedLog) >= FEEDLOG then
-		table.remove(feedLog, 1);
+	feedN = feedN + 1;
+	local i = (feedN - 1) % FEEDLOG + 1;
+	local l = feedLog[i];
+	if not l then
+		l = {};
+		feedLog[i] = l;
 	end
-	table.insert(feedLog, string.format("%+.2f s %s %s%s%s%s%s%s%s", (tonumber(e.at) or now) - now, tostring(e.kind),
+	l.ago, l.kind, l.spellId, l.abilityName, l.meterSource = (tonumber(e.at) or now) - now, e.kind, e.spellId, e.abilityName, e.meterSource;
+	l.origin, l.count, l.periodic, l.sourceName = e.origin, e.count, e.periodic, e.sourceName;
+end
+local function FeedLine(e)
+	return string.format("%+.2f s %s %s%s%s%s%s%s%s", e.ago, tostring(e.kind),
 		tostring(e.spellId), e.abilityName and (" '" .. tostring(e.abilityName) .. "'") or "",
 		e.meterSource and (" line '" .. tostring(e.meterSource) .. "'") or "", e.origin and (" origin " .. tostring(e.origin)) or "",
 		e.count and (" count " .. tostring(e.count)) or "", e.periodic and " tick" or "",
-		e.sourceName and (" from '" .. tostring(e.sourceName) .. "'") or ""));
+		e.sourceName and (" from '" .. tostring(e.sourceName) .. "'") or "");
 end
 
 local function ReadFeed(now)
@@ -1763,8 +1761,8 @@ local function ReadFeed(now)
 	end
 	feed.on = true;
 	for _ = 1, 4 do
-		local ok, r = pcall(AZS_GetCombatTextEvents, feed.cursor, 256);
-		if not ok or type(r) ~= "table" then
+		local r = LW.HitsAfter(feed.cursor);
+		if not r then
 			feed.on = false;
 			return;
 		end
@@ -2270,8 +2268,8 @@ end
 -- /lairs tele status: what it sees (for a report from the game).
 function TL.Feed(print)
 	print(string.format("the last %d hits of your watched spells (newest last; time from when read):", getn(feedLog)));
-	for i = 1, getn(feedLog) do
-		print("  " .. feedLog[i]);
+	for n = max(1, feedN - FEEDLOG + 1), feedN do
+		print("  " .. FeedLine(feedLog[(n - 1) % FEEDLOG + 1]));
 	end
 	if getn(feedLog) == 0 then
 		print(feed.on and "  none yet" or "  none: the hits feed isn't on (no watched spell, or the game's API is missing)");

@@ -110,7 +110,9 @@ RS.FixStore = FixStore;
 
 local f = CreateFrame("Frame");
 f:SetScript("OnUpdate", function()
-	pcall(FixStore);
+	if store then
+		pcall(FixStore);
+	end
 	if not pending then
 		return;
 	end
