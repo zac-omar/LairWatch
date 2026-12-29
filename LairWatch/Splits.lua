@@ -69,6 +69,54 @@ win.title:SetFont(FONT, 11);
 win.title:SetPoint("TOPLEFT", win, "TOPLEFT", 8, -7);
 win.title:SetText("Splits");
 win.title:SetTextColor(1, 0.82, 0);
+-- (1.41) the run's goblin portals gone through, and your best run's, beside the title
+win.portals = win:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall");
+win.portals:SetFont(FONT, 10);
+win.portals:SetJustifyH("LEFT");
+win.portals:SetPoint("LEFT", win.title, "RIGHT", 8, 0);
+win.portals:SetTextColor(0.85, 0.85, 0.85);
+win.portalsHit = CreateFrame("Frame", nil, win);
+win.portalsHit:SetPoint("TOPLEFT", win.portals, "TOPLEFT", -2, 2);
+win.portalsHit:SetPoint("BOTTOMRIGHT", win.portals, "BOTTOMRIGHT", 2, -2);
+win.portalsHit:EnableMouse(true);
+win.portalsHit:SetScript("OnEnter", function(self)
+	local t = SP.tally;
+	if not (t and GameTooltip) then
+		return;
+	end
+	GameTooltip:SetOwner(self, "ANCHOR_LEFT");
+	GameTooltip:AddLine("Goblin portals", 1, 0.82, 0);
+	if t.got then
+		GameTooltip:AddLine(string.format("This run: %d gone through%s", t.got,
+			(t.missed or 0) > 0 and string.format(", %d came and closed untaken", t.missed) or ""), 1, 1, 1);
+	end
+	if t.best then
+		GameTooltip:AddLine(string.format("Your best run: %d", t.best), 1, 1, 1);
+	end
+	GameTooltip:AddLine("A gold coin by a boss: a portal gone through before that kill (a silver one: one that closed untaken). By your best run's time: that run's.", 0.7, 0.7, 0.7, true);
+	GameTooltip:Show();
+end);
+win.portalsHit:SetScript("OnLeave", function()
+	if GameTooltip then
+		GameTooltip:Hide();
+	end
+end);
+
+-- The title's tally: "coin 2 · best 3" (nothing for what isn't known, never a 0 for it).
+function SP.TallyText(t)
+	if not t or (not t.got and not t.best) then
+		return "";
+	end
+	local COIN = LW.meter and LW.meter.COIN or "";
+	local s = "";
+	if t.got then
+		s = COIN .. " " .. tostring(t.got);
+	end
+	if t.best then
+		s = s .. (s ~= "" and "  " or "") .. "|cff808080best " .. tostring(t.best) .. "|r";
+	end
+	return s;
+end
 win.head = win:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall");
 win.head:SetFont(FONT, 10);
 win.head:SetJustifyH("LEFT");
@@ -259,9 +307,18 @@ function SP.Update()
 	end
 	Look();
 	local r, live = ME.Run();
-	local head, lines, nxt = ME.Lines("splits", r, live);
+	local head, lines, nxt, tally = ME.Lines("splits", r, live);
 	lines = lines or {};
-	SP.head, SP.lines, SP.next = head, lines, nxt;
+	SP.head, SP.lines, SP.next, SP.tally = head, lines, nxt, tally;
+	local tt = cfg.splitsPortals ~= false and SP.TallyText(tally) or "";
+	win.portals:SetText(tt);
+	if tt ~= "" then
+		win.portals:Show();
+		win.portalsHit:Show();
+	else
+		win.portals:Hide();
+		win.portalsHit:Hide();
+	end
 	local rows = Rows();
 	local width = Width();
 	win.next:SetText(nxt or "");

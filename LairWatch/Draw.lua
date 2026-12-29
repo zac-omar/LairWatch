@@ -314,11 +314,43 @@ end
 
 -- Builds H round the world point (x, y, z) from four ground points `s` yd round it (a smaller
 -- square while one is behind the camera or gets no place). True when it's ready.
-function D.Frame(H, x, y, z, s)
-	local project = AZS_ProjectWorldPoint;
-	if type(project) ~= "function" or not (x and y and z) then
+-- 1.41.01: the same frame in closed form (the square's four corners to their screen places, as a
+-- square-to-quad mapping), a few dozen operations in place of solving the 8 by 8 system; checked to
+-- give the same screen points (to 1e-9 px) over thousands of camera places. When a corner has no
+-- screen place, or the four lie in a line, the solver below takes over as before.
+local function FrameFast(H, x, y, z, s, project)
+	local x0, y0 = project(x - s, y - s, z);
+	local x1, y1 = project(x + s, y - s, z);
+	local x2, y2 = project(x + s, y + s, z);
+	local x3, y3 = project(x - s, y + s, z);
+	if not (x0 and y0 and x1 and y1 and x2 and y2 and x3 and y3) then
 		return false;
 	end
+	local dx1, dx2, dy1, dy2 = x1 - x2, x3 - x2, y1 - y2, y3 - y2;
+	local sx, sy = x0 - x1 + x2 - x3, y0 - y1 + y2 - y3;
+	local den = dx1 * dy2 - dx2 * dy1;
+	if abs(den) < 1e-9 then
+		return false;
+	end
+	-- the unit square (0..1) to the four corners, then the ground's own (u, v) in -s..s onto it,
+	-- scaled so the centre's depth is 1 (H[9] = 1, as the solver gives it)
+	local g, h = (sx * dy2 - dx2 * sy) / den, (dx1 * sy - sx * dy1) / den;
+	local a, b = x1 - x0 + g * x1, x3 - x0 + h * x3;
+	local c, e = y1 - y0 + g * y1, y3 - y0 + h * y3;
+	local w = (g + h) / 2 + 1;
+	if abs(w) < 1e-12 then
+		return false;
+	end
+	local k = 1 / (2 * s * w);
+	H[1], H[2], H[3] = a * k, b * k, ((a + b) / 2 + x0) / w;
+	H[4], H[5], H[6] = c * k, e * k, ((c + e) / 2 + y0) / w;
+	H[7], H[8] = g * k, h * k;
+	H.x, H.y, H.z = x, y, z;
+	return true;
+end
+
+-- The solver's way (kept for the cases FrameFast leaves, and for the tests' check)
+local function FrameSolve(H, x, y, z, s, project)
 	local span = s or 8;
 	for _ = 1, 4 do
 		local ok = true;
@@ -340,6 +372,24 @@ function D.Frame(H, x, y, z, s)
 		span = span / 2;
 	end
 	return false;
+end
+D.FrameSolve = function(H, x, y, z, s)
+	local project = AZS_ProjectWorldPoint;
+	if type(project) ~= "function" or not (x and y and z) then
+		return false;
+	end
+	return FrameSolve(H, x, y, z, s, project);
+end
+
+function D.Frame(H, x, y, z, s)
+	local project = AZS_ProjectWorldPoint;
+	if type(project) ~= "function" or not (x and y and z) then
+		return false;
+	end
+	if FrameFast(H, x, y, z, s or 8, project) then
+		return true;
+	end
+	return FrameSolve(H, x, y, z, s, project);
 end
 
 -- The ground point (u, v) of frame H on the screen, and its depth (1 at the centre); nil past the
@@ -475,11 +525,11 @@ end
 -- (cx, cy) on the screen, the screen moving (jtx, jty) per radian along the ring and (jrx, jry) per
 -- ring's radius out from it. Along the ring the texture follows the whole ring's map; across it, it
 -- is squeezed (or stretched) by q so its line is w units wide.
-local function ArcPiece(path, k, line, cx, cy, jtx, jty, jrx, jry, thc, w, xl, xr, yl, yh, r, g, b, a)
+-- (rx, ry: cos and sin of thc, as the caller has them already)
+local function ArcPiece(path, k, line, cx, cy, jtx, jty, jrx, jry, rx, ry, w, xl, xr, yl, yh, r, g, b, a)
 	if yh <= yl or xr <= xl or xr < -MARGIN or xl > screenW + MARGIN or yh < -MARGIN or yl > screenH + MARGIN then
 		return;
 	end
-	local rx, ry = cos(thc), sin(thc);
 	local tx, ty = -ry, rx;
 	local jt = sqrt(jtx * jtx + jty * jty);
 	if jt < 1e-6 then
@@ -571,13 +621,19 @@ local function Arcs(path, ex, ey, ax, ay, bx, by, w, r, g, b, a, dashed, r0, r1)
 				local xa = ex + ax * cos(a0) + bx * sin(a0);
 				local xb = ex + ax * cos(a1) + bx * sin(a1);
 				local xm = ex + ax * cos(mid) + bx * sin(mid);
+				-- (1.41.01) each piece's end is the next one's start: its cos and sin carried on, not worked
+				-- out again (the same numbers, half the sines and cosines)
+				local thA = s0 + (s1 - s0) * 0 / m;
+				local cA, sA = cos(thA), sin(thA);
 				for i = 0, m - 1 do
+					local th1, th2 = thA, s0 + (s1 - s0) * (i + 1) / m;
+					local cB, sB = cos(th2), sin(th2);
 					if not dashed or i % 2 == 0 then
-						local th1, th2 = s0 + (s1 - s0) * i / m, s0 + (s1 - s0) * (i + 1) / m;
 						local thm = (th1 + th2) / 2;
-						local x1, y1 = ex + ax * cos(th1) + bx * sin(th1), ey + ay * cos(th1) + by * sin(th1);
-						local x2, y2 = ex + ax * cos(th2) + bx * sin(th2), ey + ay * cos(th2) + by * sin(th2);
-						local x3, y3 = ex + ax * cos(thm) + bx * sin(thm), ey + ay * cos(thm) + by * sin(thm);
+						local cm, sm = cos(thm), sin(thm);
+						local x1, y1 = ex + ax * cA + bx * sA, ey + ay * cA + by * sA;
+						local x2, y2 = ex + ax * cB + bx * sB, ey + ay * cB + by * sB;
+						local x3, y3 = ex + ax * cm + bx * sm, ey + ay * cm + by * sm;
 						local xl, xr, yl, yh;
 						if flat then
 							xl, xr = min(x1, x2), max(x1, x2);
@@ -594,10 +650,10 @@ local function Arcs(path, ex, ey, ax, ay, bx, by, w, r, g, b, a, dashed, r0, r1)
 								if y2 >= y1 then yh = yh + h; else yl = yl - h; end
 							end
 						end
-						local rx, ry = cos(thm), sin(thm);
-						ArcPiece(path, k, line, ex + ax * rx + bx * ry, ey + ay * rx + by * ry, bx * rx - ax * ry, by * rx - ay * ry,
-							ax * rx + bx * ry, ay * rx + by * ry, thm, w, xl, xr, yl, yh, r, g, b, a);
+						ArcPiece(path, k, line, x3, y3, bx * cm - ax * sm, by * cm - ay * sm,
+							ax * cm + bx * sm, ay * cm + by * sm, cm, sm, w, xl, xr, yl, yh, r, g, b, a);
 					end
+					thA, cA, sA = th2, cB, sB;
 				end
 			end
 		end
@@ -723,7 +779,7 @@ MappedRun = function(H, path, cu, cv, R, w, r, g, b, a, dashed, mask, t0, t1, W0
 					local ox2, oy2 = Map(H, cu + R * 1.001 * cos(thc), cv + R * 1.001 * sin(thc));
 					if tx1 and tx2 and ox1 and ox2 then
 						ArcPiece(path, k, line, x3, y3, (tx2 - tx1) / 2e-3, (ty2 - ty1) / 2e-3,
-							(ox2 - ox1) / 2e-3, (oy2 - oy1) / 2e-3, thc, w, xl, xr, yl, yh, r, g, b, a);
+							(ox2 - ox1) / 2e-3, (oy2 - oy1) / 2e-3, cos(thc), sin(thc), w, xl, xr, yl, yh, r, g, b, a);
 					end
 				end
 			end
@@ -1266,7 +1322,7 @@ local function TexSegment(x0, y0, x1, y1, w, c, alpha)
 			yl, yh = min(ay, by), max(ay, by);
 			xl, xr = min(ax, bx) - h, max(ax, bx) + h;
 		end
-		ArcPiece(path, K[path], LINE[path], (ax + bx) / 2, (ay + by) / 2, ux * pl / d, uy * pl / d, -uy, ux, 0, w,
+		ArcPiece(path, K[path], LINE[path], (ax + bx) / 2, (ay + by) / 2, ux * pl / d, uy * pl / d, -uy, ux, 1, 0, w,
 			xl, xr, yl, yh, c[1], c[2], c[3], a);
 	end
 end

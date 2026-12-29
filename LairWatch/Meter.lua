@@ -503,6 +503,163 @@ local function Kills(r, live)
 end
 ME.Kills = Kills;
 
+-- ─── goblin portals per boss stretch (1.41) ────────────────────────────────────────────────────
+-- A stretch is the time from one boss kill to the next (the first from the run's start), so each
+-- split's line is a stretch. A portal belongs to the stretch it was gone through in: its run-clock
+-- time (Collect.lua's run.portals; the run clock stands still inside, so a boss dying meanwhile
+-- still counts it to that boss) up to that boss's kill. A run recorded before 1.41 has no portals
+-- kept: its treasuries' reward picks (hands from "vault", on the play clock) place them instead, but
+-- only when there is one such pick for every treasury the record counts (otherwise unknown, and
+-- shown as nothing, never as "none").
+ME.COIN = "|TInterface\\MoneyFrame\\UI-GoldIcon:10:10:1:0|t";
+ME.COIN_MISSED = "|TInterface\\MoneyFrame\\UI-SilverIcon:10:10:1:0|t";
+ME.VAULT_GAP = 2; -- reward picks this close together are one treasury's (its rerolls)
+
+-- { [i] = { got, missed, list }, after = { got, missed, list }, total, missed, known, retro }:
+-- i the index of the kill in Kills(r, live); `after` the portals past the last kill (the stretch
+-- going on, in a live run).
+function ME.PortalMarks(r, live)
+	local kills = Kills(r, live);
+	local m = { after = { got = 0, missed = 0, list = {} }, total = 0, missed = 0, known = false };
+	for i = 1, getn(kills) do
+		m[i] = { got = 0, missed = 0, list = {} };
+	end
+	local function Put(i, p)
+		local slot = m[i] or m.after;
+		table.insert(slot.list, p);
+		if p.missed then
+			slot.missed = slot.missed + 1;
+			m.missed = m.missed + 1;
+		else
+			slot.got = slot.got + 1;
+			m.total = m.total + 1;
+		end
+	end
+	if type(r.portals) == "table" then
+		m.known = true;
+		for _, p in ipairs(r.portals) do
+			local t = tonumber(p.t);
+			if t then
+				local at;
+				for i, k in ipairs(kills) do
+					if k.t >= t - 0.05 then
+						at = i;
+						break;
+					end
+				end
+				Put(at, p);
+			end
+		end
+		return m;
+	end
+	-- an older record: the treasuries' reward picks, matched to the kills on the play clock
+	local hands, treas = r.hands, r.treasuries;
+	if type(hands) ~= "table" or type(treas) ~= "table" or type(r.bosses) ~= "table" then
+		return m;
+	end
+	local times = {};
+	for _, h in ipairs(hands) do
+		if type(h) == "table" and h.kind == "jewel" and h.src == "vault" and tonumber(h.t) then
+			local t = tonumber(h.t);
+			local last = times[getn(times)];
+			if not last or abs(t - last) > ME.VAULT_GAP then
+				table.insert(times, t);
+			end
+		end
+	end
+	if getn(times) ~= getn(treas) then
+		return m;
+	end
+	-- the kills on the play clock (each boss's fight start on it, pat, and its length)
+	local pk = {};
+	local n = getn(r.bosses);
+	for i, b in ipairs(r.bosses) do
+		local going = live and i == n and (b.secs or 0) == 0;
+		if not going and not b.died and not b.rift then
+			if not tonumber(b.pat) then
+				return m;
+			end
+			table.insert(pk, tonumber(b.pat) + (tonumber(b.secs) or 0));
+		end
+	end
+	if getn(pk) ~= getn(kills) then
+		return m;
+	end
+	m.known, m.retro = true, true;
+	for j, t in ipairs(times) do
+		local at;
+		for i, k in ipairs(pk) do
+			if k > t then
+				at = i;
+				break;
+			end
+		end
+		local tr = treas[j];
+		Put(at, { pt = t, got = type(tr) == "table" and tonumber(tr.got) or nil, of = type(tr) == "table" and tonumber(tr.of) or nil, retro = true });
+	end
+	-- the game opens one portal at most in a stretch: two placed in one means a pick out of place
+	for i = 1, getn(kills) do
+		if m[i].got > 1 then
+			return { after = { got = 0, missed = 0, list = {} }, total = 0, missed = 0, known = false };
+		end
+	end
+	return m;
+end
+
+-- Its marks on a best run's splits: s.portal (taken) and s.missed by each split; the run's total.
+local function PortalSplits(splits, m)
+	if not (splits and m and m.known) then
+		return false;
+	end
+	for i, s in ipairs(splits) do
+		s.portal = m[i] and m[i].got or 0;
+		s.missed = m[i] and m[i].missed or 0;
+	end
+	return true;
+end
+
+-- The best runs set before 1.41: their portals, from their run's record where it's still kept and
+-- shows them for certain (ME.PortalMarks); once a session. Left unknown otherwise.
+local backfilled = false;
+function ME.PortalBackfill(force)
+	if backfilled and not force then
+		return;
+	end
+	backfilled = true;
+	local d = LairWatchDB and LairWatchDB.dps;
+	if type(d) ~= "table" or type(d.pb) ~= "table" then
+		return;
+	end
+	local byId = {};
+	for _, r in ipairs(d.runs or {}) do
+		if r.id then
+			byId[r.id] = r;
+		end
+	end
+	for _, e in pairs(d.pb) do
+		if type(e) == "table" and e.splits and e.portalKnown == nil then
+			local r = e.id and byId[e.id];
+			local ok = false;
+			if r and r.done and r.result == "victory" then
+				local m = ME.PortalMarks(r, false);
+				local kills = Kills(r, false);
+				local same = m.known and getn(kills) == getn(e.splits);
+				for i = 1, getn(e.splits) do
+					if not same or not kills[i] or kills[i].name ~= e.splits[i].name then
+						same = false;
+					end
+				end
+				if same then
+					ok = PortalSplits(e.splits, m);
+					e.portalTotal = m.total;
+					e.portalRetro = m.retro or nil;
+				end
+			end
+			e.portalKnown = ok;
+		end
+	end
+end
+
 -- A boss fight ended (Collect.lua): its kill time, and each boss's best.
 function ME.OnKill(r, enc)
 	if not (r and enc) then
@@ -541,18 +698,59 @@ function ME.OnEnd(r)
 	if not e.total or total < e.total then
 		-- the best run it beat, so this run's splits still show against it
 		e.prevSplits, e.prevTotal = e.splits, e.total;
+		e.prevPortalKnown, e.prevPortalTotal = e.portalKnown, e.portalTotal;
 		e.total, e.when, e.id, e.splits = total, r.when, r.id, Kills(r, false);
+		-- (1.41) its goblin portals, stretch by stretch
+		local m = ME.PortalMarks(r, false);
+		e.portalKnown = PortalSplits(e.splits, m);
+		e.portalTotal = m.known and m.total or nil;
+		e.portalRetro = nil;
 		r.newPB = true;
+	end
+end
+
+-- A stretch's coins: a gold one for each goblin portal gone through, a silver one for each that came
+-- and closed untaken.
+local function Coins(got, missed)
+	local s = "";
+	got, missed = got or 0, missed or 0;
+	if got > 0 then
+		s = s .. " " .. ME.COIN .. (got > 1 and ("|cffffd100x" .. got .. "|r") or "");
+	end
+	if missed > 0 then
+		s = s .. " " .. ME.COIN_MISSED .. (missed > 1 and ("|cffa0a0a0x" .. missed .. "|r") or "");
+	end
+	return s;
+end
+ME.Coins = Coins;
+
+-- A stretch's portals, line by line for its tooltip.
+local function PortalTips(tip, slot)
+	for _, p in ipairs(slot and slot.list or {}) do
+		if p.missed then
+			table.insert(tip, "|cffa0a0a0A goblin portal came and closed untaken|r");
+		elseif p.got and p.of and p.of > 0 then
+			table.insert(tip, string.format("|cffffd100Goblin portal: %d of %d goblins caught|r", p.got, p.of));
+		else
+			table.insert(tip, "|cffffd100Goblin portal gone through|r");
+		end
 	end
 end
 
 local function SplitLines(r, live)
 	local out = {};
+	ME.PortalBackfill();
 	local e = PBStore()[PBKey(r)];
 	local pbAt = {};
 	local against = e and e.splits;
+	local pbKnown = e and e.portalKnown;
 	if e and e.id and e.id == r.id then
 		against = e.prevSplits; -- this run is the best run: timed against the one it beat
+		pbKnown = e.prevPortalKnown;
+	end
+	local marks = ME.PortalMarks(r, live);
+	if Cfg().splitsPortals == false then
+		marks, pbKnown = { after = { got = 0, missed = 0, list = {} }, total = 0, missed = 0, known = false }, false;
 	end
 	-- your best run's kills, in order, each one matched to this run's by name (and which time it's
 	-- that boss: a boss met twice is matched first to first)
@@ -562,13 +760,13 @@ local function SplitLines(r, live)
 			pbAt[s.name] = pbAt[s.name] or s.t;
 			local key = s.name .. "#" .. tostring((slot[s.name] or 0) + 1);
 			slot[s.name] = (slot[s.name] or 0) + 1;
-			table.insert(plan, { name = s.name, t = s.t, key = key });
+			table.insert(plan, { name = s.name, t = s.t, key = key, portal = s.portal, missed = s.missed });
 			plan[key] = plan[getn(plan)];
 		end
 	end
 	local last;
 	local seen = {};
-	for _, k in ipairs(Kills(r, live)) do
+	for ki, k in ipairs(Kills(r, live)) do
 		seen[k.name] = (seen[k.name] or 0) + 1;
 		local p = plan[k.name .. "#" .. tostring(seen[k.name])];
 		if p then
@@ -590,7 +788,14 @@ local function SplitLines(r, live)
 		if best then
 			table.insert(tip, string.format("Your fastest kill: %s", Clock(best)));
 		end
-		table.insert(out, { name = k.name, right = right, frac = 1,
+		local slot = marks.known and marks[ki];
+		PortalTips(tip, slot);
+		if p and pbKnown and p.portal then
+			table.insert(tip, p.portal > 0 and string.format("|cff999999Your best run went through %s goblin portal%s before this boss|r",
+				p.portal == 1 and "a" or tostring(p.portal), p.portal == 1 and "" or "s") or "|cff999999Your best run had no goblin portal before this boss|r");
+		end
+		local name = k.name .. (slot and Coins(slot.got, slot.missed) or "");
+		table.insert(out, { name = name, right = right, frac = 1,
 			color = gold and COL.gold or (d and (d <= 0 and COL.ahead or COL.behind)) or COL.plain, tip = tip });
 	end
 	-- the bosses still to kill: your best run's times, there from the start of the run, so you see
@@ -604,9 +809,32 @@ local function SplitLines(r, live)
 			if best then
 				table.insert(tip, string.format("Your fastest kill: %s", Clock(best)));
 			end
-			table.insert(todo, { name = p.name, right = Clock(p.t), frac = 0, color = COL.plain, tip = tip, pending = true });
+			-- the best run's own coin by its time; this run's, so far, by the name of the boss it's headed for
+			local right = Clock(p.t);
+			local name = p.name;
+			if pbKnown and (p.portal or 0) > 0 then
+				right = string.gsub(Coins(p.portal, 0), "^ ", "") .. " " .. right;
+				table.insert(tip, string.format("|cff999999Your best run went through %s goblin portal%s before this boss|r",
+					p.portal == 1 and "a" or tostring(p.portal), p.portal == 1 and "" or "s"));
+			elseif pbKnown and p.portal then
+				table.insert(tip, "|cff999999Your best run had no goblin portal before this boss|r");
+			end
+			if getn(todo) == 0 and live and marks.known and (marks.after.got > 0 or marks.after.missed > 0) then
+				name = name .. Coins(marks.after.got, marks.after.missed);
+				PortalTips(tip, marks.after);
+			end
+			table.insert(todo, { name = name, right = right, frac = 0, color = COL.plain, tip = tip, pending = true });
 		end
 	end
+	-- the portals past the last kill when there's no line for them (a finished run's, or no best run)
+	if (getn(todo) == 0 or not live) and marks.known and (marks.after.got > 0 or marks.after.missed > 0) and getn(out) > 0 then
+		local lastLine = out[getn(out)];
+		table.insert(lastLine.tip, string.format("After this boss: %s", marks.after.got > 0 and
+			string.format("%d goblin portal%s gone through", marks.after.got, marks.after.got == 1 and "" or "s") or "a goblin portal came and closed untaken"));
+	end
+	-- the tally: this run's portals gone through, and the best run's
+	ME.portalTally = { got = marks.known and marks.total or nil, missed = marks.known and marks.missed or nil,
+		best = pbKnown and ((e and e.id and e.id == r.id) and e.prevPortalTotal or (e and e.portalTotal)) or nil };
 	-- now: the boss up, else the next one coming, by name only (shown beside the heading)
 	local nxt;
 	if live then
@@ -643,7 +871,7 @@ local function SplitLines(r, live)
 	if r.newPB then
 		head = string.format("New %s best! %s", who, Clock(tonumber(r.endInfo and r.endInfo.t) or r.secs));
 	end
-	return head, out, nxt;
+	return head, out, nxt, ME.portalTally;
 end
 
 -- One tab's heading and lines.
@@ -1018,12 +1246,16 @@ function ME.PBSlash(arg, print)
 		return;
 	end
 	local any = false;
+	ME.PortalBackfill();
 	for key, e in pairs(pb) do
 		if e.total then
 			any = true;
 			local parts = {};
 			for _, s in ipairs(e.splits or {}) do
-				table.insert(parts, s.name .. " " .. Clock(s.t));
+				table.insert(parts, s.name .. " " .. Clock(s.t) .. (e.portalKnown and (s.portal or 0) > 0 and (" " .. ME.COIN) or ""));
+			end
+			if e.portalKnown and e.portalTotal then
+				table.insert(parts, string.format("%d goblin portal%s", e.portalTotal, e.portalTotal == 1 and "" or "s"));
 			end
 			local zone, diff, class = string.match(key, "^(.-)|(.-)|(.*)$");
 			local label = zone and string.format("%s %s, %s", zone, diff, ClassName(class)) or (tostring(key) .. ", any class (from before 1.31)");

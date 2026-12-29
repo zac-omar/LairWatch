@@ -224,6 +224,7 @@ local enc = nil;      -- the boss fight standing
 local cursor = nil;   -- the combat text feed's
 CO.current = function() return run; end
 local hand, handSign, chosen, had, HandAct; -- the hands of cards and the build's gains (below)
+local portalCur, markSeen, markGone; -- the goblin portal's treasury standing, its mark seen (below)
 local quiet = {};     -- kinds whose next line only says where the build stands (after a /reload)
 local DeepReset, DeepFinish, LogHit, SIdx, GIdx, BossHp, Journal, UnitHp, PlateHp, PlateGuidHp, PlatePlace, MatchPlates, DotTick, DotClose; -- below
 
@@ -369,6 +370,7 @@ local function Start(key)
 	end
 	run.cut = nil;
 	runKey = key;
+	portalCur, markSeen, markGone = nil, nil, nil;
 	bonus, lastPlay, serverT, serverAt = tonumber(run.playBonus) or 0, 0, nil, nil;
 	run.clock = "play";
 	skillBy, healBy, targetBy, lastCum, lastHeal, lastLine, lastAt, enc = {}, {}, {}, {}, 0, {}, {}, nil;
@@ -2082,6 +2084,69 @@ local function OnUnitCast(channel, unit, spell)
 end
 CO.OnUnitCast = OnUnitCast;
 
+-- ─── goblin portals (1.41) ────────────────────────────────────────────────────────────────────
+-- Each goblin portal of the run, in run.portals: { t, pt, got, of } for one you went through (the
+-- treasury's countdown or the treasury itself came, AZS_VAULT st "enter" or "open"; t is the run
+-- clock as it opened, which stands still inside, pt the play clock), or { t, missed = true } for one
+-- that came and closed untaken: its mark (Portals.lua's, never a teleport portal's) stood its full
+-- time (CO.PORTAL_MISSED_LO to _HI seconds of run clock, the portal's 25) and went with no treasury
+-- after it. An entry is open while its treasury stands, so a /reload inside carries it on.
+CO.PORTAL_MISSED_LO, CO.PORTAL_MISSED_HI, CO.PORTAL_GRACE = 22, 35, 3;
+local function PortalTick()
+	run.portals = run.portals or {};
+	local list = run.portals;
+	local v = AZS_VAULT;
+	local st = type(v) == "table" and v.st;
+	local inside = st == "enter" or st == "open";
+	local now = GetTime();
+	if inside then
+		if not portalCur then
+			local last = list[getn(list)];
+			if last and last.open then
+				portalCur = last; -- the same treasury after a /reload
+			else
+				portalCur = { t = RunNow(), pt = PlayNow(), open = true };
+				table.insert(list, portalCur);
+			end
+			markSeen, markGone = nil, nil; -- the mark it came from was taken
+		end
+		if st == "open" then
+			portalCur.got = tonumber(v.got) or portalCur.got;
+			portalCur.of = tonumber(v.of) or portalCur.of;
+		end
+		return;
+	end
+	if portalCur then
+		portalCur.open = nil;
+		portalCur = nil;
+	else
+		local last = list[getn(list)];
+		if last and last.open then
+			last.open = nil; -- left while LairWatch wasn't watching (a /reload)
+		end
+	end
+	local mark = LW.portals and LW.portals.VaultMark and LW.portals.VaultMark();
+	if mark and mark.timed and mark.run then
+		if not markSeen or markSeen.mark ~= mark then
+			markSeen, markGone = { mark = mark, run = mark.run }, nil;
+		end
+		markSeen.last = RunNow();
+	elseif markSeen then
+		markGone = markGone or now;
+		if now - markGone >= CO.PORTAL_GRACE then
+			local stood = (markSeen.last or markSeen.run) - markSeen.run;
+			if stood >= CO.PORTAL_MISSED_LO and stood <= CO.PORTAL_MISSED_HI then
+				table.insert(list, { t = markSeen.run, missed = true });
+			end
+			markSeen, markGone = nil, nil;
+		end
+	end
+end
+CO.PortalTick = PortalTick;
+function CO.PortalReset()
+	portalCur, markSeen, markGone = nil, nil, nil;
+end
+
 local F = CreateFrame("Frame");
 CO.frame = F;
 local acc, half = 0, false;
@@ -2098,6 +2163,7 @@ F:SetScript("OnUpdate", function(_, elapsed)
 		run.play, run.playBonus = PlayNow(), bonus;
 		ReadHits();
 		run.secs = max(run.secs or 0, RunNow());
+		pcall(PortalTick);
 		if not loading and not (AZS_RUN and AZS_RUN.ph and AZS_RUN.ph ~= "playing") then
 			pcall(ClockCasts, dt);
 		end

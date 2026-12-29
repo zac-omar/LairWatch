@@ -29,7 +29,7 @@ local sqrt, sin, cos, atan2, abs, min, max, floor, ceil = math.sqrt, math.sin, m
 	math.min, math.max, math.floor, math.ceil;
 local PI = math.pi;
 
-LW.VERSION = "1.33";
+LW.VERSION = "1.34";
 
 -- How far a new guardian's spot must be from the hero and from every lair held (tick_lairs' 50.0).
 local SPACING = 50;
@@ -175,6 +175,7 @@ local DEFAULTS = {
 	splitsShow = true,      -- the window shown
 	splitsLocked = false,   -- can't be dragged
 	splitsBorder = true,    -- the border round it
+	splitsPortals = true,   -- 1.41: a coin by each boss stretch with a goblin portal gone through, and the run's tally
 	splitsScale = 1,        -- its size
 	splitsWidth = 230,      -- its width (its corner resizes it)
 	splitsRows = 8,         -- lines shown (the mouse wheel scrolls the rest)
@@ -278,6 +279,11 @@ local DEFAULTS = {
 	mmNumsWhat = "damage", -- numbers: "damage" (over enemies, yours and the pet's) or "all" (heals and your own floating text too)
 	-- your own skills, set bonuses and jewelry (Telegraphs.lua; each one's own settings in its window)
 	tele = true,
+	cardPreview = false,    -- 1.40: a window beside the level-up or jewelry card you are on (1.41.02: off by default)
+	cardLines = false,      -- 1.40: the cards show what they change, in their own text space (1.41.02: off by default)
+	-- 1.41.02: each kind of number on its own
+	cardCooldown = true, cardRoom = true, cardSize = true, cardDuration = true, cardTargets = true,
+	cardDamage = true, cardBoosts = true, cardJewelry = true, cardJewelryLines = 3, cardUnchanged = true,
 };
 LW.DEFAULTS = DEFAULTS;
 -- 1.1 made the fill off by default (the rings are lines of one width now): once, for saved settings.
@@ -287,7 +293,7 @@ LW.DEFAULTS = DEFAULTS;
 -- stays on). 1.10 split the pointer's text setting into its name and its distance, each keeping the
 -- one setting's value.
 -- 1.12 turned the arrival line and its arrow off by default.
-local SETTINGS_V = 9;
+local SETTINGS_V = 10;
 
 -- 1.12 shelved the rings round the guardians (their wake, reach and leash rings, the pop and the
 -- lair labels): they aren't drawn and have no settings page; their settings are kept for later.
@@ -526,6 +532,9 @@ local function InVault()
 	return type(v) == "table" and (v.st == "enter" or v.st == "open");
 end
 
+-- (1.41.01) the game's phase read once a frame: a dozen parts ask each frame, and it can't change
+-- within one (the game's lines come between frames)
+local phaseAt, phaseIn = nil, false;
 local function Active_()
 	if S.test then
 		return true;
@@ -533,7 +542,12 @@ local function Active_()
 	if not (CFG and CFG.enabled) then
 		return false;
 	end
-	return type(AZS_GetPhase) == "function" and AZS_GetPhase() ~= nil;
+	local now = GetTime();
+	if now ~= phaseAt then
+		phaseAt = now;
+		phaseIn = type(AZS_GetPhase) == "function" and AZS_GetPhase() ~= nil;
+	end
+	return phaseIn;
 end
 local Active = Active_;
 LW.Active, LW.ReadHero = Active, ReadHero;
@@ -2406,6 +2420,10 @@ SlashCmdList["LAIRWATCH"] = function(msg)
 		if LW.reach then
 			LW.reach.Status(Print);
 		end
+	elseif cmd == "cards" or cmd == "card" then
+		if LW.cards then
+			LW.cards.Status(Print);
+		end
 	elseif cmd == "edit" then
 		if LW.edit then
 			LW.edit.Slash(arg, Print);
@@ -2557,6 +2575,12 @@ events:SetScript("OnEvent", function(_, event, arg1)
 		end
 		if v < 9 then
 			DB.cfg.cursorMode = nil;   -- 1.20: the game's own cursors by default (an addon's own file doesn't load as one)
+		end
+		if v < 10 then
+			-- 1.41.02: the card numbers off by default (the lines and the window). 1.40 and 1.41 saved
+			-- them on for everyone (their default), and a choice can't be told from that: off once;
+			-- whoever wants them turns them on (General > Level-up cards).
+			DB.cfg.cardPreview, DB.cfg.cardLines = nil, nil;
 		end
 		DB.v = SETTINGS_V;
 		for k, v in pairs(DEFAULTS) do

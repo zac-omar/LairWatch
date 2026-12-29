@@ -1,7 +1,7 @@
 ## Interface: 30300
 ## Title: Lair Watch
-## Notes: Telegraphs for your own skills, set bonuses and jewelry (growing with each skill's area), your own sound for any skill, the guardians' spawn timers, the goblin portal's time left, skull marks on the treasury's goblins and a tally of each treasury, a damage log of every run for its page, rings, timers and arrows for chests, the game's video settings per map (time of day, brightness and the rest), a choice of the game's own mouse cursors (or an outline under it), minimap buttons for the game's spell effects and damage numbers, a melee range ring and range rings round you of any size, icons for your skills' and racials' cooldowns, a hero bar of your own (health, shields, mana, level and icons) and a target bar for the enemy you target, an experience bar anywhere you like, map spots you mark where the horde funnels (drawn, on the minimap, shared as text), a timer and 3D pointer for the next guardian, and where empty lairs take their next guardian. Type /lairs or click the compass on the minimap for its settings.
-## Version: 1.33
+## Notes: What each level-up and jewelry card does to your skills, in numbers on the card and in a window beside it; telegraphs for your own skills, set bonuses and jewelry (growing with each skill's area), your own sound for any skill, the guardians' spawn timers, the goblin portal's time left, skull marks on the treasury's goblins and a tally of each treasury, a damage log of every run for its page, rings, timers and arrows for chests, the game's video settings per map (time of day, brightness and the rest), a choice of the game's own mouse cursors (or an outline under it), minimap buttons for the game's spell effects and damage numbers, a melee range ring and range rings round you of any size, icons for your skills' and racials' cooldowns, a hero bar of your own (health, shields, mana, level and icons) and a target bar for the enemy you target, an experience bar anywhere you like, map spots you mark where the horde funnels (drawn, on the minimap, shared as text), a timer and 3D pointer for the next guardian, and where empty lairs take their next guardian. Type /lairs or click the compass on the minimap for its settings.
+## Version: 1.34
 ## Dependencies: AzerothSurvivorsAPI
 ## OptionalDeps: AzerothSurvivors
 ## SavedVariables: LairWatchDB
@@ -11,6 +11,8 @@ Heights.lua
 LairWatch.lua
 TeleData.lua
 Telegraphs.lua
+CardData.lua
+CardPreview.lua
 SoundData.lua
 Sounds.lua
 Options.lua

@@ -628,7 +628,8 @@ function TL.Picked(i)
 end
 
 -- How much bigger your talents, sets, jewelry, legendary powers and the skill's own rank cards make
--- it (1: as it comes). They add up; the run's area stat multiplies the sum (SizeOf).
+-- it (1: as it comes). They add up, and so does the run's area stat (AreaFactor): 1.40 added it to the
+-- sum as the game does (1 + cards + gear area + amulet + talents + sets), where it multiplied before.
 local function Grow(def)
 	local f = 1;
 	if def.group == "Spells" and def.spell then
@@ -667,6 +668,8 @@ local function Grow(def)
 	end
 	return f;
 end
+
+TL.Grow = Grow;
 
 -- 1.38.01: the game's own word for a spell's size. The server sends each of your spells' tooltip
 -- with the numbers it casts with now (AZS_SPELLTIPS by spell key; areas included, as the game's
@@ -727,6 +730,16 @@ local function ReadArea()
 	return max(0.1, 1 + n / 100);
 end
 
+-- The skill's area factor as the game works it out: 1 plus every area line, the run's area stat among
+-- them (with Area stat in the settings on), all added.
+function TL.AreaFactor(def)
+	local f = def.grown or 1;
+	if Saved().areaStat then
+		f = f + (have.area - 1);
+	end
+	return max(0.1, f);
+end
+
 local function Refresh(now)
 	have.at = now;
 	have.spellsT, have.statsT, have.armorT, have.gearT, have.powersT = AZS_SPELLS, AZS_RUNSTATS, AZS_ARMOR, AZS_GEAR, AZS_POWERS;
@@ -776,7 +789,7 @@ local function Refresh(now)
 			end
 			def.grown = Grow(def);
 			-- the game's own size for it, from its tooltip (nil: not told, or no figure near ours)
-			local worked = (def.size or 8) * def.grown * (Saved().areaStat and have.area or 1);
+			local worked = (def.size or 8) * TL.AreaFactor(def);
 			def.tipSize = (def.group == "Spells") and TL.TipSize(TipText(def), worked) or nil;
 			local f = def.follows;
 			if type(f) == "table" then
@@ -815,16 +828,21 @@ local function SizeOf(def, st)
 	if L > 0 then
 		return min(100, L);
 	end
+	return TL.AutoSize(def);
+end
+TL.SizeOf = SizeOf;
+
+-- Its size as the game works it out, whatever size of your own is set: the game's own figure where
+-- its tooltip gives one, otherwise its base size times its area factor (AreaFactor).
+function TL.AutoSize(def)
+	if def.range then
+		return def.size or 30;
+	end
 	if def.tipSize then
 		return min(TL.MAX_GROWN, def.tipSize);
 	end
-	local s = (def.size or 8) * (def.grown or 1);
-	if Saved().areaStat then
-		s = s * have.area;
-	end
-	return min(TL.MAX_GROWN, s);
+	return min(TL.MAX_GROWN, (def.size or 8) * TL.AreaFactor(def));
 end
-TL.SizeOf = SizeOf;
 
 -- ─── the clock: it stands still while the run does (level-up choices, pauses) ───────────────────
 
@@ -2266,8 +2284,8 @@ function TL.Status(print)
 	for text, n in pairs(TL.errors) do
 		print(string.format("|cffff6060error|r (%d times): %s", n, text));
 	end
-	print(string.format("telegraphs: %d known, %d your hero has (class %s); area stat x%.2f%s.", getn(TL.defs), getn(owned),
-		tostring(HeroClass()), have.area, Saved().areaStat and "" or " (not used)"));
+	print(string.format("telegraphs: %d known, %d your hero has (class %s); area stat %+.0f%% (added to each skill's area)%s.", getn(TL.defs), getn(owned),
+		tostring(HeroClass()), (have.area - 1) * 100, Saved().areaStat and "" or " (not used)"));
 	for i = 1, getn(owned) do
 		local def = owned[i];
 		local st = Settings(def);

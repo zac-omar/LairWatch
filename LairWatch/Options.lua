@@ -2347,6 +2347,25 @@ local function BuildGeneral()
 	CCheck(g, "Telegraphs", "tele", "Rings and cones for your own skills, sets and jewelry");
 	CCheck(g, "Minimap button", "minimap", "Left-click opens this window, right-click turns it all off");
 
+	-- the numbers on each level-up and jewelry card (CardPreview.lua)
+	Section(g, "Level-up cards");
+	CCheck(g, "Numbers on the cards", "cardLines", "What each card changes, on the card: 8 » 7.3s");
+	local function CL() return Cfg().cardLines; end
+	local function CN() return Cfg().cardLines or Cfg().cardPreview; end
+	CCheck(g, "Cooldown", "cardCooldown", "8 » 7.3s", CN);
+	CCheck(g, "Cooldown left", "cardRoom", "How much more cooldown cut counts: 40% to max", CN);
+	CCheck(g, "Size", "cardSize", "Radius or length: 8 » 10 yd", CN);
+	CCheck(g, "Duration", "cardDuration", "4 » 5s", CN);
+	CCheck(g, "Targets", "cardTargets", "5 » 6", CN);
+	CCheck(g, "Damage", "cardDamage", "+30% » +48%", CN);
+	CCheck(g, "Crit, healing, absorb", "cardBoosts", "+10% » +20%", CN);
+	CCheck(g, "Jewelry", "cardJewelry", "Your spells a piece changes: Divine Storm 4 » 3.2s", CL);
+	CStep(g, "Jewelry lines", "cardJewelryLines", 1, 1, 6, function(v) return string.format("%d", v); end,
+		function() return Cfg().cardLines and Cfg().cardJewelry; end);
+	CCheck(g, "Window beside the card", "cardPreview", "The skill's numbers beside the card you're on");
+	CCheck(g, "Unchanged numbers", "cardUnchanged", "In the window, the numbers the card doesn't change too",
+		function() return Cfg().cardPreview; end);
+
 	-- moving and resizing the frames (Edit.lua)
 	Section(g, "Edit mode");
 	Text(g, "", nil, function()
@@ -2446,6 +2465,7 @@ local function BuildGeneral()
 	Text(g, "/lairs tele", nil, function() return "opens it on your class's telegraphs"; end);
 	Text(g, "/lairs tele status", nil, function() return "the telegraphs your hero has, their sizes and cooldowns"; end);
 	Text(g, "/lairs tele feed", nil, function() return "the last hits the game sent for your watched spells, as it told them"; end);
+	Text(g, "/lairs cards", nil, function() return "what the card preview reads from the cards up now, card by card"; end);
 	Text(g, "/lairs sound status", nil, function() return "the skills you gave a sound, and the last one played"; end);
 	Text(g, "/lairs perf", nil, function() return "what the drawing has cost since you last asked"; end);
 	Text(g, "/lairs test", nil, function() return "made-up lairs round you, anywhere"; end);
@@ -4158,6 +4178,7 @@ local function BuildSpots()
 	local function SW() return Cfg().dpsCollect and Cfg().splitsShow; end
 	CCheck(g, "Lock it", "splitsLocked", "Can't be dragged (/lairs splits lock, /lairs splits unlock)", SW);
 	CCheck(g, "Border", "splitsBorder", "The border round the window", SW);
+	CCheck(g, "Goblin portals", "splitsPortals", "A gold coin by each boss whose stretch had a goblin portal gone through (silver: one that closed untaken), your best run's by its times, and the count beside the title", SW);
 	CStep(g, "Lines", "splitsRows", 1, 3, 20, function(v) return string.format("%d", v); end, SW);
 	CStep(g, "Width", "splitsWidth", 10, 160, 500, function(v) return string.format("%d", v); end, SW);
 	CStep(g, "Size", "splitsScale", 0.05, 0.5, 2, function(v) return string.format("%d%%", floor(v * 100 + 0.5)); end, SW);

@@ -54,6 +54,14 @@ local passage = nil;    -- { left, secs, at, name } while the move runs
 local seenT = {};       -- when each teleport portal first stood: "g:" its gate row, "m:" its mark
 local firstRead = nil;  -- when this addon first read the lines (a portal there already isn't timed)
 PR.gates = function() return gates; end
+-- (1.41) the goblin portal's own mark standing (not a teleport portal's, nor /lairs test's made-up
+-- one): { mx, my, run, at, timed }, the same table while it stands
+PR.VaultMark = function()
+	if PR.Read then
+		PR.Read();
+	end
+	return vault;
+end
 
 local function RunNow()
 	return (LW.RunClock and LW.RunClock()) or nil;
