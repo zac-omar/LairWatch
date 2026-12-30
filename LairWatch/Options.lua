@@ -75,6 +75,7 @@ local ICONS = {
 	targetbar = "Interface\\Icons\\Ability_Hunter_SniperShot",
 	sounds = "Interface\\Icons\\INV_Misc_Drum_02",
 	icons = "Interface\\Icons\\Spell_Holy_BorrowedTime",
+	game = "Interface\\Icons\\INV_Misc_Wrench_01",
 	video = "Interface\\Icons\\Spell_Nature_Sentinal",
 	speedrun = "Interface\\Icons\\INV_Misc_PocketWatch_02",
 	class = "Interface\\Icons\\INV_Misc_QuestionMark",
@@ -1412,7 +1413,7 @@ local function Many(d) return d.shape == "ground" or d.shape == "burst"; end
 -- ─── the tabs down the left side ─────────────────────────────────────────────────────────────
 
 -- Lair Watch's own pages, in the order their tabs stand; the telegraphs' come after them
-local NAV_PAGES = { "general", "guardians", "arena", "bosses", "meter", "herobar", "icons", "sounds", "video" };
+local NAV_PAGES = { "general", "guardians", "arena", "bosses", "meter", "herobar", "icons", "sounds", "game" };
 O.NAV_PAGES = NAV_PAGES;
 local TAB_STEP = 24;  -- a tab and the gap under it
 
@@ -1528,7 +1529,7 @@ end
 local NAV_GROUPS = {
 	{ nil, { "general" } },
 	{ "IN THE ARENA", { "guardians", "arena", "bosses" } },
-	{ "ON YOUR SCREEN", { "meter", "speedrun", "herobar", "icons", "sounds", "video" } },
+	{ "ON YOUR SCREEN", { "meter", "speedrun", "herobar", "icons", "sounds", "game" } },
 	{ "TELEGRAPHS", { "all" } },
 };
 O.NAV_GROUPS = NAV_GROUPS;
@@ -1549,7 +1550,7 @@ local function BuildNav()
 	Tab("herobar", ICONS.herobar, "Bars");
 	Tab("icons", ICONS.icons, "GhettoAuras");
 	Tab("sounds", ICONS.sounds, "Sounds");
-	Tab("video", ICONS.video, "Video per map");
+	Tab("game", ICONS.game, "Game settings");
 	ui.groupHeads = {};
 	for g = 1, getn(NAV_GROUPS) do
 		if NAV_GROUPS[g][1] then
@@ -2218,6 +2219,7 @@ local function ResetEverything()
 	end
 	db.panelPos, db.pointerPos, db.timerPos, db.portalPos, db.chestPos = nil, nil, nil, nil, nil;
 	db.meterPos, db.reachPos, db.splitsPos = nil, nil, nil;
+	db.nextElitePos, db.nextCursedPos = nil, nil;
 	if LW.meter then
 		LW.meter.Place();
 	end
@@ -2253,6 +2255,10 @@ local function ResetEverything()
 	end
 	if LW.PlaceTimer then
 		LW.PlaceTimer();
+	end
+	if LW.gameUI then
+		db.gameUI = nil;
+		LW.gameUI.Apply();
 	end
 	LW.Print("every setting is back to its defaults.");
 end
@@ -2685,11 +2691,17 @@ local function BuildGuardians()
 	end
 
 	Section(g, "Timers box");
-	CCheck(g, "Timers box", "panel", "Each lair's timer, the goblin portal's and the rift's, in one box");
+	CCheck(g, "Timers box", "panel", "The next guardian, elites and cursed chest, each lair, the goblin portal and the rift, in one box");
 	local function Box() return Cfg().panel; end
 	CCheck(g, "Lock it", "locked", "Can't be dragged, clicks pass through", Box);
-	CCheck(g, "Title", "boxTitle", "\"Guardian lairs\" at its top", Box);
-	CCheck(g, "Next guardian", "boxNext", "The next guardian's countdown in large type at its top", Box);
+	CCheck(g, "Title", "boxTitle", "\"Timers\" at its top, in small type", Box);
+	CCheck(g, "Next guardian", "boxNext", "Its countdown in large type at the top", Box);
+	CCheck(g, "Next elites", "boxNextElite", "Theirs beside it (~ until it's sure of their time)", Box);
+	CCheck(g, "Next cursed chest", "boxNextCursed", "Its countdown; while one stands, the time before it crumbles", Box);
+	local function Heads() local c = Cfg(); return c.panel and (c.boxNext or c.boxNextElite or c.boxNextCursed); end
+	CChoice(g, "Countdowns", "boxNextLook", { { "side", "Side by side", 90 }, { "lines", "One per line", 90 } }, Heads);
+	CStep(g, "Soon colour", "boxSoon", 1, 0, 60, function(v) return v <= 0 and "never" or string.format("last %d sec", v); end, Heads);
+	CCheck(g, "Pulse when soon", "boxPulse", "A soft beat in those last seconds", Heads);
 	CCheck(g, "Bars", "boxBars", "A bar under each timer, filling as it runs out", Box);
 	CCheck(g, "Sleeping guardians", "boxAsleep", "A row for each", Box);
 	CCheck(g, "Awake guardians", "boxAwake", "A row for each", Box);
@@ -2702,7 +2714,7 @@ local function BuildGuardians()
 	CCheck(g, "Rift", "boxRift", "The rift crystals gathered, and its portal", Box);
 	CCheck(g, "Hide when done", "boxRiftHide", "The rift's row goes once you've gone through its portal and killed its boss",
 		function() return Box() and Cfg().boxRift; end);
-	CCheck(g, "Cursed chest", "boxCursed", "The time before it crumbles", Box);
+	CCheck(g, "Cursed chest", "boxCursed", "One that stands: the time before it crumbles, and how far it is", Box);
 	CCheck(g, "Goblins caught", "boxGoblins", "Each goblin treasury's goblins caught this run", Box);
 	CCheck(g, "Boss chests", "boxBoss", "Where they stand; after a victory, the time left to claim the victory chests", Box);
 	CCheck(g, "Caches", "boxCache", "How many stand, their price and the nearest's distance", Box);
@@ -2711,32 +2723,52 @@ local function BuildGuardians()
 	CStep(g, "Width", "boxWidth", 10, 160, 500, function(v) return string.format("%d", v); end, Box);
 	CStep(g, "Name size", "boxFontSize", 1, 8, 24, function(v) return string.format("%d", v); end, Box);
 	CStep(g, "Timer size", "boxTimeSize", 1, 8, 32, function(v) return string.format("%d", v); end, Box);
-	CStep(g, "Countdown size", "boxHeadSize", 1, 10, 48, function(v) return string.format("%d", v); end, Box);
-	CStep(g, "Bar height", "boxBarHeight", 1, 2, 12, Px, Box);
+	CStep(g, "Countdown size", "boxHeadSize", 1, 10, 48, function(v) return string.format("%d", v); end, Heads);
+	CStep(g, "Bar height", "boxBarHeight", 1, 1, 12, Px, Box);
 	CStep(g, "Background", "panelAlpha", 0.05, 0, 1, Pct, Box);
-	CCheck(g, "Border", "boxBorder", "Its gold edge", Box);
+	CCheck(g, "Border", "boxBorder", "A thin gold edge", Box);
 	CStep(g, "Padding", "boxPad", 1, 0, 20, Px, Box);
 	CColor(g, "Asleep", "asleep");
 	CColor(g, "Awake", "awake");
 	CColor(g, "Empty lair", "empty");
 	CColor(g, "Next to come", "new");
 	CColor(g, "Bars", "bar");
+	CColor(g, "Next elites", "elite");
 	CColor(g, "Rift", "rift");
 	Actions(g, "Place", nil, { { "Put it back in its place", Put("panelPos", function() LW.PlacePanel(); end) } });
 
-	Section(g, "Next guardian timer");
-	CCheck(g, "Timer", "nextTimer", "When the next empty lair fills, where the pointer stands");
-	local function Timer() return Cfg().nextTimer; end
-	CChoice(g, "Shows", "nextTimerWhen", { { "hidden", "While the pointer isn't showing", 190 }, { "off", "Only with the pointer off", 160 } }, Timer);
-	CCheck(g, "Heading", "nextTimerLabel", "\"Next guardian\" over it", Timer);
-	CCheck(g, "Lair name", "nextTimerName", "The lair's name over the time", Timer);
-	CStep(g, "Text size", "nextTimerSize", 1, 12, 64, function(v) return string.format("%d", v); end, Timer);
+	Section(g, "Movable timers");
+	CCheck(g, "Next guardian", "nextTimer", "When the next empty lair fills, where the pointer stands");
+	CCheck(g, "Next elites", "nextTimerElite", "When they come (~ until it's sure of their time)");
+	CCheck(g, "Next cursed chest", "nextTimerCursed", "When it comes");
+	local function Guard() return Cfg().nextTimer; end
+	local function Elite() return Cfg().nextTimerElite; end
+	local function Curse() return Cfg().nextTimerCursed; end
+	local function Timer() local c = Cfg(); return c.nextTimer or c.nextTimerElite or c.nextTimerCursed; end
+	local function Others() local c = Cfg(); return c.nextTimerElite or c.nextTimerCursed; end
+	local function Whole(v) return string.format("%d", v); end
+	CChoice(g, "Layout", "nextTimerLook", { { "side", "Side by side", 90 }, { "lines", "One per line", 90 }, { "split", "Split: each on its own", 140 } }, Others);
+	CStep(g, "Spacing", "nextTimerGap", 5, 50, 300, Px, function() return Others() and Cfg().nextTimerLook == "side"; end);
+	CCheck(g, "Standing chest", "nextTimerStands", "While a cursed chest stands, the time before it crumbles and how far it is", Curse);
+	CChoice(g, "Guardian shows", "nextTimerWhen", { { "hidden", "Without the pointer", 124 }, { "off", "Only with the pointer off", 150 }, { "always", "Always", 56 } }, Guard);
+	CCheck(g, "Headings", "nextTimerLabel", "What each one is, in small type over it", Timer);
+	CCheck(g, "Lair name", "nextTimerName", "\"Next lair\" over the guardian's time", Guard);
+	CStep(g, "Guardian size", "nextTimerSize", 1, 12, 64, Whole, Guard);
+	CStep(g, "Elites size", "nextEliteSize", 1, 10, 64, Whole, Elite);
+	CStep(g, "Chest size", "nextCursedSize", 1, 10, 64, Whole, Curse);
 	CStep(g, "Soon colour", "nextTimerSoon", 1, 0, 60, function(v) return v <= 0 and "never" or string.format("last %d sec", v); end, Timer);
 	CStep(g, "Opacity", "nextTimerAlpha", 0.05, 0.1, 1, Pct, Timer);
 	CCheck(g, "Lock it", "nextTimerLocked", "Can't be dragged, clicks pass through", Timer);
 	CColor(g, "Colour", "timer");
 	CColor(g, "Soon", "timerSoon");
-	Actions(g, "Place", Timer, { { "Back on the pointer", Put("timerPos", function() LW.PlaceTimer(); end) } });
+	Actions(g, "Place", Timer, { { "Back on the pointer", Put("timerPos", function() LW.PlaceTimer(); end) },
+		{ "Elites and chest back beside it", function()
+			local _, db = LW.Settings();
+			if db then
+				db.nextElitePos, db.nextCursedPos = nil, nil;
+				LW.PlaceTimer();
+			end
+		end } });
 
 	Section(g, "Pointer");
 	CCheck(g, "Pointer", "pointer", "A 3D arrow turning toward the nearest guardian");
@@ -2832,6 +2864,17 @@ end
 -- The Hero bar page (HeroBar.lua): every part of the bar, on four tabs as the original's (Bar,
 -- Health & mana, Shields, Icons), and the game's frames it can hide.
 
+-- These three can be off on the Game settings page too (GameUI.lua): a box here says so, and
+-- taking it off brings the frame back from there as well.
+function O.GameOff(setting)
+	return LW.gameUI ~= nil and LW.gameUI.HeroOff(setting);
+end
+function O.GameBack(setting, hidden)
+	if LW.gameUI and not hidden then
+		LW.gameUI.HeroBack(setting);
+	end
+end
+
 local BuildTargetBar;
 
 -- The target bar's rows (on the Bars page, under its Target bar button), as the original's page:
@@ -2910,9 +2953,9 @@ BuildTargetBar = function(g)
 	TStep("Opacity", "alpha", 0.05, 0.1, 1, Pct);
 
 	Section(g, "Game frames");
-	Check(g, "Hide enemy frame", On(), function() return HB and HB.S() and HB.S().hideTarget; end,
-		function(v) if HB and HB.S() then HB.S().hideTarget = v; HB.Park(); end end, "The frame of the enemy you target.",
-		"targetBar.hideTarget");
+	Check(g, "Hide enemy frame", On(), function() return HB and HB.S() and (HB.S().hideTarget or O.GameOff("hideTarget")); end,
+		function(v) if HB and HB.S() then HB.S().hideTarget = v; HB.Park(); O.GameBack("hideTarget", v); end end,
+		"The frame of the enemy you target.", "targetBar.hideTarget");
 
 	Section(g, "Start over");
 	Actions(g, "Target bar", On(), { { "Reset the target bar", function()
@@ -3089,7 +3132,8 @@ local function BuildHeroBar()
 	HStep("Faded to", "fadeAlpha", 0.05, 0, 1, Pct, Yes("fadeFull"));
 
 	Section(g, "Game frames");
-	HCheck("Hide your frame", "hidePlayer", "The game's player frame.", nil, function(v) S().hidePlayer = v; HB.Park(); end);
+	Check(g, "Hide your frame", On(), function() return S().hidePlayer or O.GameOff("hidePlayer"); end,
+		function(v) S().hidePlayer = v; HB.Park(); O.GameBack("hidePlayer", v); end, "The game's player frame.", "heroBar.hidePlayer");
 	-- the skill and jewelry icons under your frame: the game's own "build" part (AZS_SetHudShown)
 	local function HasBuild() return HB.HasBuild(); end
 	Check(g, "Hide your skill icons", On(HasBuild), function()
@@ -3102,8 +3146,9 @@ local function BuildHeroBar()
 				AZS_SetHudShown("build", not v);
 			end
 		end, "The game's skill and jewelry icons under your frame (its build row).", "heroBar.hideBuild");
-	HCheck("Hide your buffs", "hideBuffs", "The game's buff icons by the minimap (the hero bar can show them instead).", nil,
-		function(v) S().hideBuffs = v; HB.Park(); end);
+	Check(g, "Hide your buffs", On(), function() return S().hideBuffs or O.GameOff("hideBuffs"); end,
+		function(v) S().hideBuffs = v; HB.Park(); O.GameBack("hideBuffs", v); end,
+		"The game's buff icons by the minimap (the hero bar can show them instead).", "heroBar.hideBuffs");
 	-- (the enemy's frame: on the target bar's page, the bar that takes its place; one box for it, as
 	-- the original)
 	Text(g, "/lairs what", On(), function() return "names the frame under the mouse, and what these hide"; end);
@@ -3580,6 +3625,15 @@ end
 
 -- ─── search: any setting by its name, its section, its page or what its tip says ─────────────
 
+-- Whether the search finds a row: one its page shows now, or would on its sub-tab (a page whose rows
+-- say which they're on: Game settings).
+local function Findable(row)
+	if row.subTab then
+		return not row.own or (row.own(nil) and true or false);
+	end
+	return not row.when or row.when(nil);
+end
+
 -- Every setting a page shows now, and every telegraph: what to look in and where it goes.
 local function SearchIndex()
 	local out = {};
@@ -3589,15 +3643,16 @@ local function SearchIndex()
 			for _, row in ipairs(p.rows) do
 				if row.section then
 					section = row.tipTitle;
-				elseif not row.noteOnly and row.label and (not row.when or row.when(nil)) then
+				elseif not row.noteOnly and row.label and Findable(row) then
 					local label = row.label:GetText();
 					if label and label ~= "" then
 						local tip = row.tip;
 						if type(tip) == "function" then
 							tip = tip();
 						end
-						table.insert(out, { text = label, where = pageTitle .. (section and (" > " .. section) or ""), page = p.name,
-							row = row, hay = string.lower(label .. " " .. (section or "") .. " " .. pageTitle), tip = string.lower(tip or "") });
+						local under = row.subTab and (" > " .. row.subTab[2]) or "";
+						table.insert(out, { text = label, where = pageTitle .. under .. (section and (" > " .. section) or ""), page = p.name,
+							row = row, hay = string.lower(label .. " " .. (section or "") .. under .. " " .. pageTitle), tip = string.lower(tip or "") });
 					end
 				end
 			end
@@ -3668,6 +3723,10 @@ function O.Go(e)
 	local panel = ui[e.page];
 	if not (panel and e.row) then
 		return;
+	end
+	if e.row.subTab and panel.PickSub then
+		panel.PickSub(e.row.subTab[1]);
+		Refresh();
 	end
 	panel.offset = 0;
 	Layout(panel);
@@ -5084,9 +5143,121 @@ local function BuildSpots()
 	table.insert(g.refreshers, function() Layout(g); end);
 end
 
-local function BuildVideo()
-	local g = Page("video");
-	ui.video = g;
+-- ─── the Game settings page: the game's own settings, on sub-tabs ────────────────────────────
+
+-- Its sub-tabs: { id, name, the button's width, what the page says of it }.
+local GAME_SUBS = {
+	{ "video", "Video per map", 104, "The game's video settings, such as time of day and brightness, set for one map." },
+	{ "units", "Unit frames", 90, "The game's interface, piece by piece: your frame, your target's and your group's." },
+	{ "bars", "Action bars", 86, "The game's interface, piece by piece: the action bars and the buttons by them." },
+	{ "screen", "On the screen", 100, "The game's interface, piece by piece: the minimap, the run's bars, buffs, chat and the rest." },
+};
+O.GAME_SUBS = GAME_SUBS;
+
+-- Puts the page's rows from number `from` on, on sub-tab `id`, each with its own `when` kept.
+local function OnSub(g, id, from)
+	local sub;
+	for i = 1, getn(GAME_SUBS) do
+		if GAME_SUBS[i][1] == id then
+			sub = GAME_SUBS[i];
+		end
+	end
+	for i = from, getn(g.rows) do
+		local row = g.rows[i];
+		if not row.section then
+			local own = row.when;
+			row.own, row.subTab = own, sub;
+			row.when = function(def)
+				return ui.gameTab == id and (not own or own(def)) and true or false;
+			end;
+		end
+	end
+end
+
+-- The game's interface: a sub-tab's switches (GameUI.lua).
+local function BuildGameUI(g, id)
+	local GU = LW.gameUI;
+	local last;
+	for i = 1, getn(GU.LIST) do
+		local e = GU.LIST[i];
+		if e.sub == id then
+			if e.section ~= last then
+				Section(g, e.section);
+				if not last then
+					Text(g, "", nil, function()
+						return "On: it shows. Off: it's put out of sight, and the game keeps running it, so it's back just as it was when you"
+							.. " switch it on or turn Lair Watch off. The game's own settings aren't touched. Your frames and action bars can't"
+							.. " change in a fight: they wait for its end. /lairs ui show brings every piece back.";
+					end, nil, true);
+				end
+				last = e.section;
+			end
+			local row = Check(g, e.label, function() return GU.Has(e.key); end, function() return GU.Shown(e.key); end,
+				function(v) GU.Set(e.key, v); end, e.tip, "gameUI." .. e.key);
+			if e.own then
+				row.tip = function()
+					if GU.OwnOff(e.key) and not GU.Off(e.key) then
+						return e.tip .. " The game's interface has it off by its own settings (/az): on here switches it on there.";
+					end
+					return e.tip;
+				end;
+			end
+		end
+	end
+	Section(g, "All of them");
+	Text(g, "Now", nil, GU.Say, 58);
+	Actions(g, "Start over", GU.Ready, { { "Show every piece", function()
+		Confirm("Every piece you switched off on these sub-tabs shows again.", "Show them", function()
+			GU.ShowAll();
+			Done();
+		end);
+	end } });
+end
+
+local BuildVideo;
+local function BuildGame()
+	local g = Page("game");
+	ui.game = g;
+	ui.gameTab = ui.gameTab or (LW.video and "video") or "units";
+	g.PickSub = function(id)
+		ui.gameTab, g.offset = id, 0;
+	end;
+	local list = {};
+	for i = 1, getn(GAME_SUBS) do
+		local id = GAME_SUBS[i][1];
+		if id == "video" and LW.video or id ~= "video" and LW.gameUI then
+			table.insert(list, GAME_SUBS[i]);
+		end
+	end
+	Choice(g, "", nil, list, function() return ui.gameTab; end, g.PickSub);
+	for i = 1, getn(list) do
+		local id, from = list[i][1], getn(g.rows) + 1;
+		if id == "video" then
+			BuildVideo(g);
+		else
+			BuildGameUI(g, id);
+		end
+		OnSub(g, id, from);
+	end
+	-- the page's heading: the sub-tab picked
+	table.insert(g.refreshers, function()
+		if page ~= "game" then
+			return;
+		end
+		for i = 1, getn(list) do
+			if list[i][1] == ui.gameTab then
+				ui.pageIcon:SetTexture(ui.gameTab == "video" and ICONS.video or ICONS.game);
+				ui.pageTitle:SetText(list[i][2]);
+				ui.pageSub:SetText(list[i][4]);
+			end
+		end
+	end);
+	Scrolls(g, -(H - TOP - 10 - 10), 6);
+	table.insert(g.refreshers, function() Layout(g); end);
+end
+
+-- The Video per map sub-tab's rows (Video.lua).
+BuildVideo = function(g)
 	local function VD() return LW.video; end
 	-- the map whose settings show: picked here, the map you're on until then
 	local kept, keptPass;
@@ -5203,7 +5374,6 @@ local function BuildVideo()
 		r.cvar = cvar;
 		r.tip = st[9];
 	end
-	Scrolls(g, -(H - TOP - 10 - 10), 6);
 end
 
 local function BuildIcons()
@@ -5758,8 +5928,8 @@ local function Build()
 	end
 	BuildSounds();
 	BuildIcons();
-	if LW.video then
-		BuildVideo();
+	if LW.video or LW.gameUI then
+		BuildGame();
 	end
 	if LW.spots then
 		BuildSpots();
@@ -5791,7 +5961,7 @@ function O.Live()
 		or (page == "bosses" and ui.bosses.live)
 		or (page == "herobar" and ui.herobar and ui.herobar.live)
 		or (page == "meter" and ui.meter.live) or (page == "sounds" and ui.sounds.live)
-		or (page == "icons" and ui.icons.live) or (page == "video" and ui.video and ui.video.live)
+		or (page == "icons" and ui.icons.live) or (page == "game" and ui.game and ui.game.live)
 		or (page == "speedrun" and ui.speedrun and ui.speedrun.live)
 		or (selected and ui.panel.live) or {};
 	for i = 1, getn(live) do
@@ -5812,7 +5982,7 @@ local HEADINGS = {
 	meter = { ICONS.meter, "Damage meter", "The damage log and the meter window (the splits window: on the Speedrun page)." },
 	sounds = { ICONS.sounds, "Sounds", "A sound of your own for any skill, every class's, played as it goes off." },
 	icons = { ICONS.icons, "GhettoAuras", "Icons on the screen for your skills' and racials' cooldowns and durations." },
-	video = { ICONS.video, "Video per map", "The game's video settings, such as time of day and brightness, set for one map." },
+	game = { ICONS.game, "Game settings", "The game's video settings per map, and a switch for each piece of its interface." },
 	speedrun = { ICONS.speedrun, "Speedrun", "The splits window, and map spots: where the horde funnels or bunches up, marked, drawn and shared." },
 };
 
@@ -5825,7 +5995,17 @@ ShowPage = function(p)
 	db = db or {};
 	db.ui = type(db.ui) == "table" and db.ui or {};
 	db.ui.sel = type(db.ui.sel) == "table" and db.ui.sel or {};
-	if not (HEADINGS[p] or CLASS_NAMES[p]) then
+	-- a sub-tab of Game settings by its own name (/lairs video, /lairs ui)
+	for i = 1, getn(GAME_SUBS) do
+		if p == GAME_SUBS[i][1] then
+			p = "game";
+			if ui.game then
+				ui.game.PickSub(GAME_SUBS[i][1]);
+			end
+			break;
+		end
+	end
+	if not (HEADINGS[p] or CLASS_NAMES[p]) or (p == "game" and not ui.game) then
 		p = "general";
 	end
 	page = p;

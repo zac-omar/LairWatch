@@ -14,9 +14,8 @@
 --
 -- Left out, and why:
 --   * Caches and boss chests don't crumble, so they have no timer (a cache shows its price).
---   * A next chest timer: caches come every 70 seconds but sooner in a group and never more than
---     three at once, and a cursed chest every 120 seconds but only while none stands and no boss is
---     up (else 10 seconds later), so no timer for either could be exact.
+--   * A next cache timer: they come every 70 seconds but sooner in a group and never more than three
+--     at once, so none could be exact. The next cursed chest's is in Spawns.lua (1.35.06).
 
 LairWatch = LairWatch or {};
 local LW = LairWatch;
@@ -233,7 +232,7 @@ function CH.Rows(cfg, out)
 		return out;
 	end
 	local Clock = LW.Clock;
-	if cfg.boxCursed then
+	if cfg.boxCursed and not (cfg.boxNextCursed and LW.spawns) then -- (else it stands among the countdowns: Spawns.lua)
 		local e, d = CH.Nearest("cursed");
 		if e then
 			local c = Colour("cursed", e.left);

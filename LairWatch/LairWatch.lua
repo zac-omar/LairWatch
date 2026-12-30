@@ -29,7 +29,7 @@ local sqrt, sin, cos, atan2, abs, min, max, floor, ceil = math.sqrt, math.sin, m
 	math.min, math.max, math.floor, math.ceil;
 local PI = math.pi;
 
-LW.VERSION = "1.35";
+LW.VERSION = "1.35.01";
 
 -- How far a new guardian's spot must be from the hero and from every lair held (tick_lairs' 50.0).
 local SPACING = 50;
@@ -72,8 +72,13 @@ local DEFAULTS = {
 	panelScale = 1,
 	panelAlpha = 0.8,  -- its background
 	panelHint = true,  -- on the next lair's row, whether its spot is marked (with the marks on)
-	boxTitle = true,   -- its title
+	boxTitle = false,  -- its title (1.35.06: off by default)
 	boxNext = true,    -- the next guardian's countdown in large type at its top
+	boxNextElite = true,  -- 1.35.06: the next elites' beside it (Spawns.lua)
+	boxNextCursed = true, -- and the next cursed chest's (one standing: the time before it crumbles)
+	boxNextLook = "side", -- the countdowns "side" by side or in "lines", one under the other
+	boxSoon = 10,         -- they turn to the "soon" colour this many seconds before (0: never)
+	boxPulse = true,      -- and pulse then
 	boxBars = true,    -- a bar under each timer, filling as it runs out (and an awake guardian's health)
 	boxDist = true,    -- how far each guardian is
 	boxHP = true,      -- an awake guardian's health
@@ -92,19 +97,26 @@ local DEFAULTS = {
 	boxWidth = 250,
 	boxFontSize = 11,  -- the names
 	boxTimeSize = 13,  -- the timers
-	boxHeadSize = 20,  -- the next guardian's countdown
-	boxBarHeight = 4,
+	boxHeadSize = 20,  -- the countdowns at its top
+	boxBarHeight = 2,  -- (1.35.06: 2, was 4)
 	boxBorder = true,
 	boxPad = 10,             -- the space between the box's edge and its text (0: text to the edge)
 	-- the next guardian's timer, where the pointer stands while the pointer isn't showing
 	nextTimer = true,
-	nextTimerWhen = "hidden", -- "hidden": whenever the pointer isn't showing; "off": only with the pointer turned off
+	nextTimerWhen = "hidden", -- the guardian's: "hidden": whenever the pointer isn't showing; "off": only with the pointer turned off; "always"
 	nextTimerName = true,     -- the lair's name over the time
 	nextTimerLabel = true,    -- "Next guardian" over that
 	nextTimerSize = 26,       -- the time's text size
 	nextTimerSoon = 10,       -- it turns to its "soon" colour this many seconds before (0: never)
 	nextTimerAlpha = 1,
 	nextTimerLocked = false,
+	nextTimerElite = true,    -- 1.35.07: the next elites and cursed chest with it (Pointer.lua, Spawns.lua)
+	nextTimerCursed = true,
+	nextTimerStands = true,   -- a cursed chest that stands: the time before it crumbles, and how far it is
+	nextTimerLook = "side",   -- "side" by side (the guardian in the middle), in "lines" under it, or "split": each its own place
+	nextTimerGap = 110,       -- side by side: how far the other two are from the middle
+	nextEliteSize = 20,       -- their times' text sizes
+	nextCursedSize = 20,
 	-- the 3D pointer to the nearest guardian
 	pointer = true,
 	pointerStyle = "gold",  -- the arrow: "gold" or "steel"
@@ -295,7 +307,8 @@ LW.DEFAULTS = DEFAULTS;
 -- stays on). 1.10 split the pointer's text setting into its name and its distance, each keeping the
 -- one setting's value.
 -- 1.12 turned the arrival line and its arrow off by default.
-local SETTINGS_V = 10;
+-- 1.35.06 gave the timers box its new look: no title and thin bars by default, once.
+local SETTINGS_V = 11;
 
 -- 1.12 shelved the rings round the guardians (their wake, reach and leash rings, the pop and the
 -- lair labels): they aren't drawn and have no settings page; their settings are kept for later.
@@ -326,6 +339,7 @@ local COLOR_DEFAULTS = {
 	frostfall = { 0.75, 0.9, 1 }, -- the Lich King's Frostfall: its light shafts and times
 	rift = { 0.65, 0.55, 1 },     -- the rift's row in the timers box
 	bar = { 1, 0.85, 0.45 },      -- the timers box's bars
+	elite = { 0.5, 0.82, 1 },     -- the next elites' countdown
 	chestCache = { 0.95, 0.75, 0.45 }, -- a cache: its ring, row and arrow
 	chestBoss = { 1, 0.85, 0.2 },      -- a boss chest (and the victory chests)
 	chestCursed = { 0.75, 0.45, 1 },   -- the cursed chest
@@ -1830,31 +1844,49 @@ panel:Hide();
 LW.panel = panel;
 
 local BOX_FONT = "Fonts\\FRIZQT__.TTF";
-local BAR_TEX = "Interface\\TargetingFrame\\UI-StatusBar";
+local FLAT = "Interface\\Buttons\\WHITE8X8";
 
--- the title, and the next guardian's countdown under it in large type
-panel.title = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal");
+-- The box's text: plain, with a soft shadow (no outline).
+local function Text(size)
+	local fs = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlight");
+	fs:SetFont(BOX_FONT, size);
+	fs:SetShadowColor(0, 0, 0, 0.85);
+	fs:SetShadowOffset(1, -1);
+	fs:SetJustifyH("LEFT");
+	return fs;
+end
+local function Flat(layer)
+	local t = panel:CreateTexture(nil, layer);
+	t:SetTexture(FLAT);
+	return t;
+end
+
+-- (1.35.06) the box's look: the countdowns at its top (the next guardian, elites and cursed chest),
+-- each a small name, its time in large type and a thin bar; a hairline; then a line for each lair and
+-- the rest, with a mark in its colour. The title, off by default, is small over them.
+panel.title = Text(9);
 panel.title:SetPoint("TOPLEFT", panel, "TOPLEFT", 9, -7);
-panel.title:SetJustifyH("LEFT");
-panel.title:SetText("Guardian lairs");
-panel.headLeft = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlight");
-panel.headLeft:SetJustifyH("LEFT");
-panel.headRight = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlight");
-panel.headRight:SetJustifyH("RIGHT");
+panel.title:SetText("Timers");
+panel.title:SetTextColor(0.62, 0.62, 0.66, 1);
+panel.rule = Flat("ARTWORK");
+panel.heads = {};
+for i = 1, 3 do
+	panel.heads[i] = { label = Text(9), num = Text(20), barBg = Flat("BORDER"), bar = Flat("ARTWORK") };
+end
+-- (the first is always the next guardian's when that's shown)
+panel.headLeft, panel.headRight = panel.heads[1].label, panel.heads[1].num;
 panel.rows = {};
 
 local function Row(i)
 	local row = panel.rows[i];
 	if not row then
 		row = {};
-		row.left = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall");
-		row.left:SetJustifyH("LEFT");
-		row.right = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall");
+		row.mark = Flat("ARTWORK");
+		row.left = Text(11);
+		row.right = Text(13);
 		row.right:SetJustifyH("RIGHT");
-		row.barBg = panel:CreateTexture(nil, "BORDER");
-		row.barBg:SetTexture(BAR_TEX);
-		row.bar = panel:CreateTexture(nil, "ARTWORK");
-		row.bar:SetTexture(BAR_TEX);
+		row.barBg = Flat("BORDER");
+		row.bar = Flat("ARTWORK");
 		panel.rows[i] = row;
 	end
 	return row;
@@ -1882,6 +1914,7 @@ local function Size(r, w, h)
 end
 
 local function HideRow(row)
+	SeenOn(row.mark, false);
 	SeenOn(row.left, false);
 	SeenOn(row.right, false);
 	SeenOn(row.bar, false);
@@ -1903,20 +1936,18 @@ local function ApplyPanel()
 	local border = CFG.boxBorder ~= false;
 	if boxLook ~= border then
 		panel:SetBackdrop({
-			bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
-			edgeFile = border and "Interface\\Tooltips\\UI-Tooltip-Border" or nil, edgeSize = 12, tile = true, tileSize = 16,
-			-- no border: the background right to the box's edge, so it sits flush in a corner
-			insets = border and { left = 3, right = 3, top = 3, bottom = 3 } or { left = 0, right = 0, top = 0, bottom = 0 },
+			-- (its border a hairline; with or without it the background goes right to the box's edge, so it
+			-- sits flush in a corner)
+			bgFile = FLAT, edgeFile = border and FLAT or nil, edgeSize = 1,
+			insets = { left = 0, right = 0, top = 0, bottom = 0 },
 		});
 		boxLook = border;
 	end
-	panel:SetBackdropColor(0.05, 0.04, 0.03, CFG.panelAlpha or 0.8);
-	panel:SetBackdropBorderColor(1, 0.66, 0.2, min(1, (CFG.panelAlpha or 0.8) + 0.1));
+	panel:SetBackdropColor(0.035, 0.035, 0.05, CFG.panelAlpha or 0.8);
+	panel:SetBackdropBorderColor(1, 0.74, 0.36, 0.45 * min(1, (CFG.panelAlpha or 0.8) + 0.1));
 	panel:EnableMouse(not CFG.locked);
 	panel:SetWidth(max(160, min(500, CFG.boxWidth or 250)));
-	panel.title:SetFont(BOX_FONT, (CFG.boxFontSize or 11) + 2);
-	panel.headLeft:SetFont(BOX_FONT, (CFG.boxFontSize or 11) + 1, "OUTLINE");
-	panel.headRight:SetFont(BOX_FONT, CFG.boxHeadSize or 20, "OUTLINE");
+	panel.title:SetFont(BOX_FONT, max(8, (CFG.boxFontSize or 11) - 2));
 	local pad = max(0, min(20, CFG.boxPad or 10));
 	panel.title:ClearAllPoints();
 	panel.title:SetPoint("TOPLEFT", panel, "TOPLEFT", max(0, pad - 1), -max(1, pad - 3));
@@ -1945,20 +1976,6 @@ panel:SetScript("OnDragStop", function(self)
 	if DB then
 		SavePanel();
 	end
-end);
-panel:SetScript("OnEnter", function(self)
-	if not CFG then
-		return;
-	end
-	GameTooltip:SetOwner(self, "ANCHOR_LEFT");
-	GameTooltip:AddLine("Timers");
-	GameTooltip:AddLine("Each guardian lair: asleep, awake, or empty with the time until it takes its next guardian (3:00 after one is slain, 2:30 from Heroic II up). The bars fill as that time runs out.", 1, 1, 1, true);
-	GameTooltip:AddLine("The goblin portal: the time before it closes (25 sec on the run clock), when it came while LairWatch watched. The rift: the crystals gathered. The cursed chest: the time before it crumbles (40 sec). After a victory: the time left to claim the victory chests.", 0.4, 1, 0.45, true);
-	GameTooltip:AddLine("Drag to move. /lairs for options.", 0.6, 0.6, 0.6);
-	GameTooltip:Show();
-end);
-panel:SetScript("OnLeave", function()
-	GameTooltip:Hide();
 end);
 
 -- The lairs in the box's order: by number, or by what comes first (awake, then asleep nearest,
@@ -2008,38 +2025,144 @@ local function SetBar(row, y, frac, c, w)
 	local inner = w - 2 * pad;
 	At(row.barBg, "TOPLEFT", pad, y);
 	Size(row.barBg, inner, h);
-	Shade(row.barBg, 0, 0, 0, 0.5);
+	Shade(row.barBg, 1, 1, 1, 0.07);
 	SeenOn(row.barBg, true);
 	local f = max(0, min(1, frac));
 	At(row.bar, "TOPLEFT", pad, y);
 	Size(row.bar, max(1, inner * f), h);
 	Shade(row.bar, c[1], c[2], c[3], 0.9);
 	SeenOn(row.bar, true);
-	return h + 2;
+	return h + 3;
 end
 
--- One line of the box: its name in its colour, its time or state, and its bar.
+-- The countdowns at the box's top, in `list` (Spawns.lua's cells): beside each other or in lines.
+-- Returns the box's height left under them (y).
+local PULSE = {}; -- the ones in their last seconds
+local function Heads(list, y, w, pad, fs)
+	for i = #PULSE, 1, -1 do
+		PULSE[i] = nil;
+	end
+	local n = #list;
+	local side = CFG.boxNextLook ~= "lines";
+	local ls, hs, h = max(8, fs - 2), CFG.boxHeadSize or 20, CFG.boxBarHeight or 2;
+	local bars = CFG.boxBars ~= false;
+	local inner = w - 2 * pad;
+	local gap = n > 1 and max(8, min(14, inner * 0.06)) or 0;
+	local col = side and (inner - gap * (n - 1)) / max(1, n) or inner;
+	-- beside each other, the times no wider than their column ("10:00" is about 2.6 times as wide as tall)
+	if side then
+		hs = max(8, min(hs, floor(col / 2.6)));
+	else
+		ls = fs;
+	end
+	for i = 1, 3 do
+		local e, hd = list[i], panel.heads[i];
+		if e then
+			local c = COLOR[e.c] or COLOR.timer;
+			local x = side and pad + (i - 1) * (col + gap) or pad;
+			-- words ("after boss") smaller than a time
+			local ns = string.find(e.text, "%d") and hs or e.text == "now" and hs or min(hs, side and max(8, floor(col / 5.2)) or fs + 1);
+			if hd.ls ~= ls then
+				hd.label:SetFont(BOX_FONT, ls);
+				hd.ls = ls;
+			end
+			if hd.ns ~= ns then
+				hd.num:SetFont(BOX_FONT, ns);
+				hd.ns = ns;
+			end
+			local under;
+			if side then
+				hd.num:SetJustifyH("LEFT");
+				At(hd.label, "TOPLEFT", x, y);
+				At(hd.num, "TOPLEFT", x, y - ls - 4 - (hs - ns) / 2);
+				under = y - ls - 4 - hs - 5;
+			else
+				hd.num:SetJustifyH("RIGHT");
+				At(hd.label, "TOPLEFT", x, y - (hs - ls) / 2);
+				At(hd.num, "TOPRIGHT", -pad, y - (hs - ns) / 2);
+				under = y - hs - 4;
+			end
+			-- (the beat over: its own strength again)
+			local beat = e.soon and CFG.boxPulse ~= false;
+			if hd.num.pulsed and not beat then
+				hd.num:SetAlpha(1);
+				hd.num.pulsed, hd.num.ta = nil, nil;
+			end
+			Say(hd.label, e.label);
+			Tint(hd.label, 0.66, 0.66, 0.7, 1);
+			Say(hd.num, e.text);
+			Tint(hd.num, c[1], c[2], c[3], e.dim and 0.6 or 1);
+			SeenOn(hd.label, true);
+			SeenOn(hd.num, true);
+			if bars then
+				At(hd.barBg, "TOPLEFT", x, under);
+				Size(hd.barBg, col, h);
+				Shade(hd.barBg, 1, 1, 1, 0.09);
+				SeenOn(hd.barBg, true);
+				local f = e.frac and max(0, min(1, e.frac)) or 0;
+				At(hd.bar, "TOPLEFT", x, under);
+				Size(hd.bar, max(1, col * f), h);
+				Shade(hd.bar, c[1], c[2], c[3], e.dim and 0.5 or 0.95);
+				SeenOn(hd.bar, f > 0);
+				under = under - h;
+			else
+				SeenOn(hd.bar, false);
+				SeenOn(hd.barBg, false);
+			end
+			if beat then
+				table.insert(PULSE, hd.num);
+			end
+			if i == n then
+				y = under;
+			elseif not side then
+				y = under - 7;
+			end
+		else
+			SeenOn(hd.label, false);
+			SeenOn(hd.num, false);
+			SeenOn(hd.bar, false);
+			SeenOn(hd.barBg, false);
+		end
+	end
+	return y;
+end
+
+-- One line of the box: a mark in its colour, its name, its time or state, and its bar.
 local box = { n = 0, y = 0 };
 local function Put(name, status, c, frac, barC)
 	local n = box.n + 1;
 	box.n = n;
 	local row = Row(n);
 	local fs, ts, pad, y = box.fs, box.ts, box.pad, box.y;
-	if row.fs ~= fs or row.ts ~= ts then
-		row.left:SetFont(BOX_FONT, fs);
-		row.right:SetFont(BOX_FONT, ts, "OUTLINE");
-		row.fs, row.ts = fs, ts;
+	-- a time in the timers' size, words ("asleep · 41 yd") a little smaller than the names
+	if row.status ~= status then
+		row.status = status;
+		row.timed = string.find((string.gsub(status, "|c%x%x%x%x%x%x%x%x", "")), "^%d+:%d%d") and true or false;
 	end
-	At(row.left, "TOPLEFT", pad, y - max(0, ts - fs) / 2);
-	At(row.right, "TOPRIGHT", -pad, y);
-	Say(row.left, Hex(c[1], c[2], c[3]) .. name .. "|r");
+	local ss = row.timed and ts or min(ts, fs);
+	if row.fs ~= fs or row.ss ~= ss then
+		row.left:SetFont(BOX_FONT, fs);
+		row.right:SetFont(BOX_FONT, ss);
+		row.fs, row.ss = fs, ss;
+	end
+	local tall = max(fs, ts);
+	At(row.mark, "TOPLEFT", pad, y - (tall - fs) / 2);
+	Size(row.mark, 2, fs);
+	Shade(row.mark, c[1], c[2], c[3], 0.9);
+	At(row.left, "TOPLEFT", pad + 8, y - (tall - fs) / 2);
+	At(row.right, "TOPRIGHT", -pad, y - (tall - ss) / 2);
+	Say(row.left, name);
+	Tint(row.left, 0.9, 0.9, 0.92, 1);
 	Say(row.right, status);
+	Tint(row.right, 0.7, 0.7, 0.74, 1);
+	SeenOn(row.mark, true);
 	SeenOn(row.left, true);
 	SeenOn(row.right, true);
 	y = y - box.rowH;
 	box.y = y - SetBar(row, y + 1, CFG.boxBars ~= false and frac or nil, barC or c, box.w);
 end
 
+local heads, guardian = {}, { label = "Guardian" };
 local function UpdatePanel()
 	local extra = LW.portals and LW.portals.Rows(CFG) or {};
 	if LW.chests then
@@ -2048,7 +2171,28 @@ local function UpdatePanel()
 	if LW.goblins then
 		extra = LW.goblins.Rows(CFG, extra);
 	end
-	if not (CFG and CFG.panel and Active() and (#S.order > 0 or #extra > 0)) then
+	for i = #heads, 1, -1 do
+		heads[i] = nil;
+	end
+	if CFG and CFG.panel and Active() then
+		-- the next guardian (all the lairs taken: none to come)
+		if CFG.boxNext ~= false and #S.order > 0 then
+			local rec, left = Soonest();
+			local e = guardian;
+			local soon = left and left <= (CFG.boxSoon or 10) or false;
+			if left then
+				rec.barMax = max(rec.barMax or 0, left);
+			end
+			e.text, e.c, e.soon, e.dim = left and (left > 0 and Clock(left) or "now") or "–", soon and "timerSoon" or "timer", soon, not left;
+			e.frac = left and rec.barMax > 0 and 1 - left / rec.barMax or nil;
+			table.insert(heads, e);
+		end
+		-- the next elites and cursed chest (Spawns.lua)
+		if LW.spawns then
+			LW.spawns.Cells(CFG, heads);
+		end
+	end
+	if not (CFG and CFG.panel and Active() and (#S.order > 0 or #extra > 0 or #heads > 0)) then
 		if panel:IsShown() then
 			panel:Hide();
 		end
@@ -2069,30 +2213,18 @@ local function UpdatePanel()
 	-- the title
 	if CFG.boxTitle ~= false then
 		SeenOn(panel.title, true);
-		y = y - (fs + 6);
+		y = y - (max(8, fs - 2) + 6);
 	else
 		SeenOn(panel.title, false);
 	end
 	local hero = ReadHero() and S.hero;
 	local now = GetTime();
 	local soonest = Soonest();
-	-- the next guardian, in large type at the top
-	local headLeft = soonest and Remaining(soonest);
-	if CFG.boxNext ~= false and headLeft then
-		local soon = headLeft <= (CFG.nextTimerSoon or 10);
-		local c = soon and COLOR.timerSoon or COLOR.timer;
-		At(panel.headLeft, "TOPLEFT", pad, y - 4);
-		Say(panel.headLeft, "Next guardian");
-		Tint(panel.headLeft, c[1], c[2], c[3], 1);
-		At(panel.headRight, "TOPRIGHT", -pad, y);
-		Say(panel.headRight, Clock(headLeft));
-		Tint(panel.headRight, c[1], c[2], c[3], 1);
-		SeenOn(panel.headLeft, true);
-		SeenOn(panel.headRight, true);
-		y = y - ((CFG.boxHeadSize or 20) + 6);
-	else
-		SeenOn(panel.headLeft, false);
-		SeenOn(panel.headRight, false);
+	-- the countdowns, in large type at the top, and a hairline under them
+	y = Heads(heads, y, w, pad, fs);
+	local top = y;
+	if #heads > 0 then
+		y = y - 15;
 	end
 	box.n, box.y, box.w, box.pad, box.rowH, box.fs, box.ts = 0, y, w, pad, rowH, fs, ts;
 	for _, rec in ipairs(Ordered(hero)) do
@@ -2123,7 +2255,7 @@ local function UpdatePanel()
 			name = "Lair " .. index .. (next and " (next)" or "");
 			local left = Remaining(rec);
 			if left then
-				local soon = left <= 10;
+				local soon = left <= (CFG.boxSoon or 10);
 				if next and SP.mode and CFG.band and CFG.panelHint then
 					name = name .. ((SP.mode == "pinned" or SP.mode == "stretch") and " · spot marked"
 						or SP.mode == "spread" and string.format(" · %d places", SP.places or 0)
@@ -2153,7 +2285,15 @@ local function UpdatePanel()
 	for i = box.n + 1, #panel.rows do
 		HideRow(panel.rows[i]);
 	end
-	local tall = -box.y + max(1, pad - 4);
+	if #heads > 0 and box.n > 0 then
+		At(panel.rule, "TOPLEFT", pad, top - 8);
+		Size(panel.rule, w - 2 * pad, 1);
+		Shade(panel.rule, 1, 1, 1, 0.08);
+		SeenOn(panel.rule, true);
+	else
+		SeenOn(panel.rule, false);
+	end
+	local tall = -(box.n > 0 and box.y or top) + max(1, box.n > 0 and pad - 4 or pad);
 	if box.tall ~= tall then
 		panel:SetHeight(tall);
 		box.tall = tall;
@@ -2164,6 +2304,14 @@ LW.UpdatePanel = UpdatePanel;
 local since = 0;
 local ticker = CreateFrame("Frame");
 ticker:SetScript("OnUpdate", function(_, elapsed)
+	-- the countdowns in their last seconds, a soft beat a second (every frame, so it's smooth)
+	if #PULSE > 0 then
+		local a = 0.8 + 0.2 * cos(GetTime() * 2 * PI);
+		for i = 1, #PULSE do
+			PULSE[i]:SetAlpha(a);
+			PULSE[i].pulsed = true;
+		end
+	end
 	since = since + (elapsed or 0);
 	if since < 0.1 then
 		return;
@@ -2209,7 +2357,7 @@ function LW.StartTest()
 	e.state, e.id, e.left = "empty", 0, 75;
 	S.flash[1] = now + 0.5;
 	Sort();
-	Print("test: a sleeping guardian, an awake one circling its lair, and two empty lairs; the next guardian's spot (gold mark) in 0:18, moving as you move; a goblin portal with its 25 seconds; and a cache, a boss chest and a cursed chest with its 40 seconds. 45 s; /lairs test again stops it. The rings round guardians are off: /lairs wake, /lairs reach.");
+	Print("test: a sleeping guardian, an awake one circling its lair, and two empty lairs; the next guardian's spot (gold mark) in 0:18, moving as you move; a goblin portal with its 25 seconds; a cache, a boss chest and a cursed chest with its 40 seconds; and the elites' countdown. 45 s; /lairs test again stops it. The rings round guardians are off: /lairs wake, /lairs reach.");
 end
 
 function LW.EndTest()
@@ -2242,6 +2390,7 @@ local function Help()
 	Print(string.format("  tele [on | off | status] — your skills' telegraphs %s; tele alone opens their window", OnOff(CFG.tele)));
 	Print("  sound [on | off | status] — your own sounds for skills; sound alone opens the Sounds page");
 	Print("  video [on | off | status] — the game's video settings per map; video alone opens its page");
+	Print("  ui [show | status] — the game's own interface, piece by piece: ui alone opens its switches, show brings every piece back");
 	Print(string.format("  meter [damage | bosses | healing | taken | overkill | lock | unlock | reset] — the meter window %s", OnOff(CFG.meterShow)));
 	Print(string.format("  splits [lock | unlock | reset] — the splits window %s; pb [clear] — your best runs", OnOff(CFG.splitsShow)));
 	Print("  dps [probe | clear] — the damage log: this run so far, what the client lets it see, or forget every run");
@@ -2250,6 +2399,7 @@ local function Help()
 	Print("  edit — edit mode: a grid, and a box over each frame to move it, resize the windows from their corner; Done or Esc leaves it");
 	Print("  pull — the out-of-reach countdown: the time it uses, and how long your pulls took");
 	Print("  portal — the goblin portal: where it is, its height and how it was found, and what stands on it");
+	Print("  spawns — when the next elites and cursed chest come, as far as it knows");
 	Print(string.format("  bar [lock | unlock | test | reset | shield | xp [detach | attach | lock | unlock]] — the hero bar %s; what — the frame under the mouse, and what the hero bar hides",
 		OnOff(LW.heroBar and LW.heroBar.S() and LW.heroBar.S().on)));
 	Print(string.format("  spot [add [name] | remove | list | maps | on | off] — map spots: mark where you stand, remove the nearest, list them; spot alone opens its page (%d marked)",
@@ -2545,6 +2695,14 @@ SlashCmdList["LAIRWATCH"] = function(msg)
 		elseif LW.options and LW.options.Show then
 			LW.options.Show("video");
 		end
+	elseif cmd == "ui" then
+		if not LW.gameUI then
+			Print("the game's interface switches aren't loaded.");
+		elseif arg == "show" or arg == "status" then
+			LW.gameUI.Slash(arg, Print);
+		elseif LW.options and LW.options.Show then
+			LW.options.Show("units");
+		end
 	elseif cmd == "orbs" or cmd == "orb" then
 		if LW.orbs then
 			LW.orbs.Status(Print);
@@ -2552,6 +2710,10 @@ SlashCmdList["LAIRWATCH"] = function(msg)
 	elseif cmd == "portal" then
 		if LW.portals and LW.portals.Status then
 			LW.portals.Status(Print);
+		end
+	elseif cmd == "spawns" or cmd == "spawn" then
+		if LW.spawns then
+			LW.spawns.Status(Print);
 		end
 	elseif cmd == "goblins" or cmd == "goblin" then
 		if LW.goblins then
@@ -2664,6 +2826,22 @@ events:SetScript("OnEvent", function(_, event, arg1)
 			-- them on for everyone (their default), and a choice can't be told from that: off once;
 			-- whoever wants them turns them on (General > Level-up cards).
 			DB.cfg.cardPreview, DB.cfg.cardLines = nil, nil;
+		end
+		if v < 11 then
+			-- 1.35.06: the timers box's new look. Its title off and its bars thin, where they were still as
+			-- they came (their old default can't be told from a choice of it); the countdowns' last seconds
+			-- as the next guardian's timer has them, as its countdown in the box had
+			if DB.cfg.boxTitle == true then
+				DB.cfg.boxTitle = nil;
+			end
+			if DB.cfg.boxBarHeight == 4 then
+				DB.cfg.boxBarHeight = nil;
+			end
+			DB.cfg.boxSoon = tonumber(DB.cfg.nextTimerSoon);
+		end
+		if DB.cfg.nextTimer == false and DB.cfg.nextTimerElite == nil then
+			-- 1.35.07: the movable timer turned off stays off, the two that came to it too
+			DB.cfg.nextTimerElite, DB.cfg.nextTimerCursed = false, false;
 		end
 		DB.v = SETTINGS_V;
 		for k, v in pairs(DEFAULTS) do

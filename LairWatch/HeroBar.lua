@@ -2445,6 +2445,10 @@ function B.What(print)
 	if getn(hidden) > 0 then
 		print("hidden by the hero bar's settings: " .. table.concat(hidden, ", "));
 	end
+	local off = LW.gameUI and LW.gameUI.Names() or {};
+	if getn(off) > 0 then
+		print("switched off on the Game settings page: " .. table.concat(off, ", "));
+	end
 end
 
 -- /lairs bar [lock | unlock | test | reset | shield | xp [detach | attach | lock | unlock]]

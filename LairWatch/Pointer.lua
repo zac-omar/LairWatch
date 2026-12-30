@@ -137,7 +137,11 @@ local function Wrap(a)
 	return a - 2 * PI * floor((a + PI) / (2 * PI));
 end
 
--- ─── the next guardian's timer, in the pointer's place while the pointer isn't showing ─────────
+-- ─── the movable timers: the next guardian (in the pointer's place while the pointer isn't showing),
+-- the next elites and the next cursed chest (1.35.07) ───────────────────────────────────────────
+--
+-- The guardian's never moves for the other two: side by side they stand left and right of it, in lines
+-- under it, and split each has a place of its own (where it stood in the group, until it's dragged).
 
 local T = CreateFrame("Frame", "LairWatchNextTimer", UIParent);
 LW.nextTimer = T;
@@ -175,22 +179,251 @@ local function LayTimer(cfg)
 	T:SetHeight(size + 40);
 end
 
--- Where it stands: dragged somewhere of its own, else on the pointer.
+-- The other two: `sizeKey`, `placeKey` their settings, `side` where they stand by the guardian's.
+local function Small(name, sizeKey, placeKey, side)
+	local f = CreateFrame("Frame", name, UIParent);
+	f:SetWidth(100);
+	f:SetHeight(50);
+	f:SetPoint("CENTER", T, "CENTER", side * 110, 0);
+	f:SetFrameStrata("MEDIUM");
+	f:SetMovable(true);
+	f:SetClampedToScreen(true);
+	f:RegisterForDrag("LeftButton");
+	f:Hide();
+	f.label = f:CreateFontString(nil, "OVERLAY");
+	f.label:SetFont(FONT, 11, "OUTLINE");
+	f.label:SetTextColor(0.85, 0.85, 0.85, 1);
+	f.time = f:CreateFontString(nil, "OVERLAY");
+	f.sizeKey, f.placeKey, f.side = sizeKey, placeKey, side;
+	return f;
+end
+local E = Small("LairWatchNextElite", "nextEliteSize", "nextElitePos", -1);
+local C = Small("LairWatchNextCursed", "nextCursedSize", "nextCursedPos", 1);
+LW.nextElite, LW.nextCursed = E, C;
+
+local function PlaceAt(f, p)
+	f:ClearAllPoints();
+	f:SetPoint(p[1], UIParent, p[2] or p[1], p[3] or 0, p[4] or 0);
+end
+
+-- Where they stand: the guardian's dragged somewhere of its own, else on the pointer; the other two are
+-- placed again with the next frame.
 function LW.PlaceTimer()
 	local _, db = LW.Settings();
-	T:ClearAllPoints();
 	local p = db and db.timerPos;
 	if p and p[1] then
-		T:SetPoint(p[1], UIParent, p[2] or p[1], p[3] or 0, p[4] or 0);
+		PlaceAt(T, p);
 	else
+		T:ClearAllPoints();
 		T:SetPoint("CENTER", P, "CENTER", 0, 0);
+	end
+	E.laid, C.laid = nil, nil;
+end
+
+-- One's text: the time in the middle with its heading over it, or on one line (the time alone in the
+-- middle, or with its heading before it: LayPair, with the text it shows).
+local function LaySmall(f, look, size, heads)
+	f.time:SetFont(FONT, size, "OUTLINE");
+	f.label:ClearAllPoints();
+	f.time:ClearAllPoints();
+	f.pairL, f.pairT, f.pairAt, f.pairW = nil, nil, nil, nil;
+	if look == "lines" then
+		f:SetWidth(max(160, size * 6));
+		f:SetHeight(max(size, 11) + 4);
+		if not heads then
+			f.time:SetPoint("CENTER", f, "CENTER", 0, 0);
+		end
+	else
+		f:SetWidth(max(100, size * 4));
+		f:SetHeight(size + 28);
+		f.time:SetPoint("CENTER", f, "CENTER", 0, -6);
+		f.label:SetPoint("BOTTOM", f.time, "TOP", 0, 1);
 	end
 end
 
+-- How wide a text is at a size, every digit taken as a 0: so a line doesn't shift with each second.
+local measure = T:CreateFontString(nil, "OVERLAY");
+measure:Hide();
+T.measure = measure;
+local widths = {};
+local function Width(text, size)
+	local shape = string.gsub(text or "", "%d", "0");
+	local key = size .. " " .. shape;
+	local w = widths[key];
+	if not w then
+		measure:SetFont(FONT, size, "OUTLINE");
+		measure:SetText(shape);
+		w = measure.GetStringWidth and measure:GetStringWidth() or 0;
+		if w <= 0 then
+			return size * 0.5 * string.len(shape);
+		end
+		widths[key] = w;
+	end
+	return w;
+end
+
+-- On one line with its heading: the two as a whole in the middle.
+local function LayPair(f)
+	local label, time = f.label.said, f.time.said;
+	if f.pairL == label and f.pairT == time then
+		return;
+	end
+	f.pairL, f.pairT = label, time;
+	local lw, tw = Width(label, 11), Width(time, f.size);
+	local all = lw + 6 + tw;
+	local at = floor(lw - all / 2 + 0.5);
+	if f.pairAt ~= at then
+		f.pairAt = at;
+		f.label:ClearAllPoints();
+		f.time:ClearAllPoints();
+		f.label:SetPoint("RIGHT", f, "CENTER", at, 0);
+		f.time:SetPoint("LEFT", f, "CENTER", at + 6, 0);
+	end
+	local w = max(160, floor(all) + 16);
+	if f.pairW ~= w then
+		f.pairW = w;
+		f:SetWidth(w);
+	end
+end
+
+-- How far under the guardian's middle the lines start: under its time, or under the pointer's words
+-- while the pointer stands over that spot.
+local function LinesTop(cfg, size, tall)
+	local top = -8 - size / 2;
+	if P:IsShown() and not T:IsShown() and LW.edit then
+		local l, b, w, h = LW.edit.Rect(T);
+		local pl, pb, pw, ph = LW.edit.Rect(P);
+		local under = pb - (cfg.pointerName and 16 or 0) - (cfg.pointerDist and 14 or 0);
+		local mid = b + h / 2;
+		if abs(pl + pw / 2 - l - w / 2) < 80 + pw / 2 and mid + top > under and mid + top - tall < pb + ph then
+			top = under - mid - 2;
+		end
+	end
+	return floor(top + 0.5);
+end
+
+-- Puts one by the guardian's (or in the group's middle, when that's off) or in its own place; true when
+-- its text was laid out anew.
+local function PlaceSmall(cfg, db, f)
+	local look = cfg.nextTimerLook or "side";
+	local size = cfg[f.sizeKey] or 20;
+	local big = cfg.nextTimerSize or 26;
+	local both = cfg.nextTimerElite and cfg.nextTimerCursed;
+	local own = look == "split" and db and db[f.placeKey];
+	local x, y = 0, 0;
+	if look == "lines" then
+		local e = cfg.nextTimerElite and max(cfg.nextEliteSize or 20, 11) + 4 or 0;
+		local c = cfg.nextTimerCursed and max(cfg.nextCursedSize or 20, 11) + 4 or 0;
+		local top = floor((e + c) / 2);
+		if cfg.nextTimer then
+			top = LinesTop(cfg, big, e + c);
+		end
+		y = f == C and top - e or top;
+	elseif cfg.nextTimer or look == "split" then
+		-- on the guardian's line
+		x, y = f.side * (cfg.nextTimerGap or 110), floor((size - big) * 0.4 + 0.5);
+	elseif both then
+		x = f.side * floor((cfg.nextTimerGap or 110) / 2);
+	end
+	local heads = cfg.nextTimerLabel and true or false;
+	if f.laid == look and f.size == size and f.heads == heads and f.own == own and f.x == x and f.y == y then
+		return false;
+	end
+	local anew = f.laid ~= look or f.size ~= size or f.heads ~= heads;
+	if anew then
+		LaySmall(f, look, size, heads);
+	end
+	f.laid, f.size, f.heads, f.own, f.x, f.y = look, size, heads, own, x, y;
+	if own and own[1] then
+		PlaceAt(f, own);
+	else
+		f:ClearAllPoints();
+		f:SetPoint(look == "lines" and "TOP" or "CENTER", T, "CENTER", x, y);
+	end
+	return anew;
+end
+
+-- Split: where it stands now is its own place from here on, so the guardian's can be moved without it.
+local function Settle(db, f)
+	if db and not db[f.placeKey] and LW.edit then
+		local l, b, w, h = LW.edit.Rect(f);
+		db[f.placeKey] = { "CENTER", "BOTTOMLEFT", floor(l + w / 2 + 0.5), floor(b + h / 2 + 0.5) };
+	end
+end
+
+local function ShowSmall(cfg, f, e)
+	if not e then
+		if f:IsShown() then
+			f:Hide();
+		end
+		return;
+	end
+	local c = LW.COLOR[e.c] or LW.COLOR.timer;
+	Say(f.time, e.text);
+	Tint(f.time, c[1], c[2], c[3], e.dim and 0.6 or 1);
+	if cfg.nextTimerLabel then
+		Say(f.label, e.label);
+		if f.laid == "lines" then
+			LayPair(f);
+		end
+	end
+	SeenOn(f.label, cfg.nextTimerLabel);
+	LW.Look(f, cfg.nextTimerAlpha or 1, not cfg.nextTimerLocked);
+	if not f:IsShown() then
+		f:Show();
+	end
+end
+
+-- Dragging one of the two in the group takes the group along.
+local pull;
+local function Pull()
+	local x, y = GetCursorPosition();
+	local s = UIParent:GetEffectiveScale() or 1;
+	return x / s, y / s;
+end
+
+local readAt;
+local function UpdateSmall(cfg)
+	local _, db = LW.Settings();
+	if not (cfg and db) then
+		return;
+	end
+	if pull then
+		local x, y = Pull();
+		local l, b = pull.l + x - pull.x, pull.b + y - pull.y;
+		l, b = LW.edit.Clamp(l, b, pull.w, pull.h);
+		db.timerPos = { "BOTTOM", "BOTTOMLEFT", l + pull.w / 2, b };
+		PlaceAt(T, db.timerPos);
+	end
+	local e1, c1 = PlaceSmall(cfg, db, E), PlaceSmall(cfg, db, C);
+	if e1 or c1 then
+		readAt = nil; -- (what they say again, to lay it out)
+	end
+	if cfg.nextTimerLook == "split" then
+		Settle(db, E);
+		Settle(db, C);
+	end
+	local on = cfg.enabled and (cfg.nextTimerElite or cfg.nextTimerCursed) and LW.spawns and LW.Active and LW.Active();
+	if not on then
+		ShowSmall(cfg, E);
+		ShowSmall(cfg, C);
+		readAt = nil;
+		return;
+	end
+	local now = GetTime();
+	if readAt and now >= readAt and now - readAt < 0.1 and E.key == cfg.nextTimerElite and C.key == cfg.nextTimerCursed then
+		return;
+	end
+	readAt, E.key, C.key = now, cfg.nextTimerElite, cfg.nextTimerCursed;
+	local e, c = LW.spawns.Float(cfg);
+	ShowSmall(cfg, E, e);
+	ShowSmall(cfg, C, c);
+end
+
 local lastSecs;
-local function UpdateTimer(cfg, pointerShown)
+local function UpdateGuardian(cfg, pointerShown)
 	local want = cfg and cfg.enabled and cfg.nextTimer and LW.Active and LW.Active()
-		and (cfg.nextTimerWhen == "hidden" and not pointerShown or not cfg.pointer);
+		and (cfg.nextTimerWhen == "always" or cfg.nextTimerWhen == "hidden" and not pointerShown or not cfg.pointer);
 	local rec, left;
 	if want and LW.Soonest then
 		rec, left = LW.Soonest();
@@ -223,6 +456,10 @@ local function UpdateTimer(cfg, pointerShown)
 		T:Show();
 	end
 end
+local function UpdateTimer(cfg, pointerShown)
+	UpdateGuardian(cfg, pointerShown);
+	UpdateSmall(cfg);
+end
 LW.UpdateTimer = UpdateTimer;
 
 T:SetScript("OnDragStart", function(self)
@@ -239,15 +476,38 @@ T:SetScript("OnDragStop", function(self)
 		db.timerPos = { point, rel, x, y };
 	end
 end);
-T:SetScript("OnEnter", function(self)
-	GameTooltip:SetOwner(self, "ANCHOR_BOTTOM");
-	GameTooltip:AddLine("Next guardian");
-	GameTooltip:AddLine("When the next empty lair takes its guardian. Drag to move it (lock it in the settings).", 1, 1, 1, true);
-	GameTooltip:Show();
-end);
-T:SetScript("OnLeave", function()
-	GameTooltip:Hide();
-end);
+
+local function DragSmall(self)
+	local cfg = LW.Settings();
+	if not cfg or cfg.nextTimerLocked then
+		return;
+	end
+	if cfg.nextTimerLook == "split" then
+		self:StartMoving();
+	elseif LW.edit then
+		local x, y = Pull();
+		local l, b, w, h = LW.edit.Rect(T);
+		pull = { x = x, y = y, l = l, b = b, w = w, h = h };
+	end
+end
+local function DropSmall(self)
+	if pull then
+		pull = nil;
+		return;
+	end
+	self:StopMovingOrSizing();
+	local cfg, db = LW.Settings();
+	if db and cfg.nextTimerLook == "split" then
+		local point, _, rel, x, y = self:GetPoint(1);
+		db[self.placeKey] = { point, rel, x, y };
+		self.own = db[self.placeKey];
+	end
+end
+for _, f in ipairs({ E, C }) do
+	f:SetScript("OnDragStart", DragSmall);
+	f:SetScript("OnDragStop", DropSmall);
+	f:SetScript("OnHide", function() pull = nil; end);
+end
 
 local function Pointer(elapsed)
 	local cfg = LW.Settings();

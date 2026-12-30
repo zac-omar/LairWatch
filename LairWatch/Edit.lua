@@ -141,9 +141,19 @@ function ED.Elements()
 		save = Pos("panelPos"), place = LW.PlacePanel, w0 = 250, h0 = 44,
 		size = { key = "panelScale", lo = 0.5, hi = 2, step = 0.05, pct = true },
 		width = { key = "boxWidth", lo = 160, hi = 500 } });
-	Add({ key = "nextTimer", label = "Next guardian timer", frame = LW.nextTimer, on = cfg.nextTimer ~= false,
+	-- the next guardian, elites and cursed chest: one, or each its own when they're split
+	local split = cfg.nextTimerLook == "split";
+	local more = not split and (cfg.nextTimerElite or cfg.nextTimerCursed);
+	Add({ key = "nextTimer", label = more and "Movable timers" or "Next guardian timer", frame = LW.nextTimer,
+		on = cfg.nextTimer ~= false or more and true or false,
 		save = Pos("timerPos"), place = LW.PlaceTimer, w0 = 160, h0 = 60,
-		size = { key = "nextTimerSize", lo = 12, hi = 64, step = 1 } });
+		size = cfg.nextTimer ~= false and { key = "nextTimerSize", lo = 12, hi = 64, step = 1 } or nil });
+	Add({ key = "nextElite", label = "Next elites timer", frame = LW.nextElite, on = split and cfg.nextTimerElite or false,
+		save = Pos("nextElitePos"), place = LW.PlaceTimer, w0 = 100, h0 = 50,
+		size = { key = "nextEliteSize", lo = 10, hi = 64, step = 1 } });
+	Add({ key = "nextCursed", label = "Next cursed chest timer", frame = LW.nextCursed, on = split and cfg.nextTimerCursed or false,
+		save = Pos("nextCursedPos"), place = LW.PlaceTimer, w0 = 100, h0 = 50,
+		size = { key = "nextCursedSize", lo = 10, hi = 64, step = 1 } });
 	Add({ key = "pointer", label = "Guardian pointer", frame = LW.pointer, on = cfg.pointer ~= false,
 		save = Pos("pointerPos"), place = LW.PlacePointer, w0 = 72, h0 = 72,
 		size = { key = "pointerSize", lo = 32, hi = 200, step = 4 } });
