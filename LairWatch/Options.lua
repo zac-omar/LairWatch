@@ -2206,6 +2206,9 @@ end
 
 -- Every setting back as it came (the colours, the telegraphs and where things sit too).
 local function ResetEverything()
+	if LW.saved then
+		LW.saved.Keep(); -- the settings as they are, kept as a copy (/lairs restore)
+	end
 	local cfg, db = LW.Settings();
 	if not cfg then
 		return;
@@ -2486,7 +2489,7 @@ local function BuildGeneral()
 			LW.gear.Show();
 		end
 	end } });
-	gear.tip = "Everything your hero wears as one line of text, to copy into a gear planner";
+	gear.tip = "Everything your hero wears, your talents, and the run's abilities and jewelry, as one line of text, to copy into a gear planner";
 
 	Section(g, "Try it");
 	Actions(g, "Preview", nil, { { "Made-up lairs round you (45 sec)", function()
@@ -2500,7 +2503,7 @@ local function BuildGeneral()
 	-- everything as it came, asked first
 	Section(g, "Start over");
 	Actions(g, "Defaults", nil, { { "Reset everything to defaults", function()
-		Confirm("Every setting on every page, every telegraph and every colour go back to their defaults. This can't be undone.",
+		Confirm("Every setting on every page, every telegraph and every colour go back to their defaults. /lairs restore brings back the ones you have now.",
 			"Reset everything", function()
 				ResetEverything();
 				Done();
@@ -2517,8 +2520,9 @@ local function BuildGeneral()
 	Text(g, "/lairs perf", nil, function() return "what the drawing has cost since you last asked"; end);
 	Text(g, "/lairs test", nil, function() return "made-up lairs round you, anywhere"; end);
 	Text(g, "/lairs cursor", nil, function() return "tries swapping the cursor a few ways, to see which works"; end);
-	Text(g, "/lairs gear", nil, function() return "your worn gear as a code to copy (/lairs gear debug: the game's lines it's made from)"; end);
+	Text(g, "/lairs gear", nil, function() return "your worn gear and talents as a code to copy (/lairs gear debug: the game's lines it's made from)"; end);
 	Text(g, "/lairs edit", nil, function() return "edit mode: move and resize Lair Watch's frames"; end);
+	Text(g, "/lairs restore", nil, function() return "the copies kept of your settings, to bring one back"; end);
 	Text(g, "/lairs help", nil, function() return "every command"; end);
 	Scrolls(g, -(H - TOP - 10 - 10), 6);
 	table.insert(g.refreshers, function() Layout(g); end);
@@ -3585,16 +3589,16 @@ local function BuildMeter()
 	-- the damage log (Collect.lua)
 	Section(g, "Damage log");
 	Text(g, "", nil, function()
-		return "Every run's damage, healing, skills, hits, bosses, targets, build and the game's own lines, kept in LairWatch's"
-			.. " saved file. After a /reload or logging out, load WTF\\Account\\(your account)\\SavedVariables\\LairWatch.lua"
-			.. " into the LairWatch damage log page. /lairs dps shows what this run has so far.";
+		return "Every run's damage, healing, skills, hits, bosses, targets, build and the game's own lines, kept in a"
+			.. " file apart from your settings. After a /reload or logging out, load WTF\\Account\\(your account)\\(realm)\\(character)\\SavedVariables\\"
+			.. "LairWatch.lua into the LairWatch damage log page. /lairs dps shows what this run has so far.";
 	end, 44, true);
-	CCheck(g, "Record runs", "dpsCollect", "Keep each run in the saved file for the damage log page");
+	CCheck(g, "Record runs", "dpsCollect", "Keep each run for the damage log page (the newest 20 at most, for each character). When long runs fill the file, the oldest go first");
 	local function DL() return Cfg().dpsCollect; end
-	CStep(g, "Runs kept", "dpsRuns", 5, 5, 200, function(v) return string.format("%d", v); end, DL);
+	CStep(g, "Runs kept", "dpsRuns", 5, 5, LW.saved.MAX_RUNS, function(v) return string.format("%d", v); end, DL);
 	CCheck(g, "Game's own lines", "dpsJournal", "Keep the game's lines of each run too, word for word, for anything not worked out yet", DL);
 	CCheck(g, "Every hit", "dpsHits", "Keep every hit too, with buffs, debuffs, casts and blows taken, for the page's filters", DL);
-	CStep(g, "For the newest", "dpsJournalRuns", 1, 1, 20, function(v) return string.format(v == 1 and "%d run" or "%d runs", v); end,
+	CStep(g, "For the newest", "dpsJournalRuns", 1, 1, LW.saved.MAX_DETAIL, function(v) return string.format(v == 1 and "%d run" or "%d runs", v); end,
 		function() return Cfg().dpsCollect and (Cfg().dpsJournal or Cfg().dpsHits); end);
 	Actions(g, "Clear", DL, { { "Forget every recorded run", function()
 		if LW.collect then

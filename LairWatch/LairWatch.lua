@@ -29,7 +29,7 @@ local sqrt, sin, cos, atan2, abs, min, max, floor, ceil = math.sqrt, math.sin, m
 	math.min, math.max, math.floor, math.ceil;
 local PI = math.pi;
 
-LW.VERSION = "1.35.01";
+LW.VERSION = "1.35.02";
 
 -- How far a new guardian's spot must be from the hero and from every lair held (tick_lairs' 50.0).
 local SPACING = 50;
@@ -153,9 +153,9 @@ local DEFAULTS = {
 	teleRingFill = 0.25,    -- its fill, draining to the move (0: no fill)
 	teleRingText = true,    -- the time over it
 	teleTimer = true,       -- in the movable timer (and arrow) when no goblin portal stands
-	-- the damage log (Collect.lua): every run recorded in the saved file, for the damage log page
+	-- the damage log (Collect.lua): every run recorded in a file of its own, for the damage log page
 	dpsCollect = true,      -- record runs
-	dpsRuns = 50,           -- runs kept (the oldest go)
+	dpsRuns = 20,           -- runs kept, 20 at most (the oldest go; sooner when the saved file has no room: Save.lua)
 	dpsJournal = true,      -- keep the game's own lines of each run too
 	dpsJournalRuns = 5,     -- for this many of the newest runs
 	dpsHits = true,         -- and every hit, with auras, casts and blows taken (the same newest runs)
@@ -1896,10 +1896,10 @@ end
 -- and gets only what changed (Draw.lua: Say, Tint, Shade, Seen; At and Size below).
 local Say, Tint, Shade, SeenOn = LW.Say, LW.Tint, LW.Shade, LW.Seen;
 local function At(r, point, x, y)
-	if r.atX ~= x or r.atY ~= y then
+	if r.atX ~= x or r.atY ~= y or r.atP ~= point then
 		r:ClearAllPoints();
 		r:SetPoint(point, panel, point, x, y);
-		r.atX, r.atY = x, y;
+		r.atX, r.atY, r.atP = x, y, point;
 	end
 end
 local function Size(r, w, h)
@@ -1911,6 +1911,37 @@ local function Size(r, w, h)
 		r:SetHeight(h);
 		r.sizeH = h;
 	end
+end
+
+-- (1.35.11) How wide a text of the box is at a size, as the client draws it: every digit taken as a 0
+-- and a distance as two digits at least, so what's fitted to it stands still while it counts.
+local measure = Text(11);
+measure:Hide();
+panel.measure = measure;
+local widths = {};
+local function Shape(text)
+	text = string.gsub(string.gsub(text or "", "|c%x%x%x%x%x%x%x%x", ""), "|r", "");
+	text = string.gsub(text, "%d", "0");
+	return (string.gsub(text, " 0 yd", " 00 yd"));
+end
+local function Width(text, size)
+	local shape = Shape(text);
+	local of = widths[size];
+	if not of then
+		of = {};
+		widths[size] = of;
+	end
+	local w = of[shape];
+	if not w then
+		measure:SetFont(BOX_FONT, size);
+		measure:SetText(shape);
+		w = measure.GetStringWidth and measure:GetStringWidth() or 0;
+		if w <= 0 then
+			return size * 0.52 * string.len(shape); -- (not known yet: a guess, asked again)
+		end
+		of[shape] = w;
+	end
+	return w;
 end
 
 local function HideRow(row)
@@ -1932,7 +1963,12 @@ local function ApplyPanel()
 	if not CFG then
 		return;
 	end
-	panel:SetScale(max(0.4, min(3, CFG.panelScale or 1)));
+	local scale = max(0.4, min(3, CFG.panelScale or 1));
+	panel:SetScale(scale);
+	if panel.fitted ~= scale then
+		-- (the client rounds letters to the screen's pixels: measured anew)
+		panel.fitted, widths, panel.plan = scale, {}, nil;
+	end
 	local border = CFG.boxBorder ~= false;
 	if boxLook ~= border then
 		panel:SetBackdrop({
@@ -2037,31 +2073,124 @@ end
 
 -- The countdowns at the box's top, in `list` (Spawns.lua's cells): beside each other or in lines.
 -- Returns the box's height left under them (y).
+--
+-- (1.35.11) They fit their text: beside each other each column is as wide as what stands in it, and what's
+-- left of the box's width goes to the narrower ones first, so they are equal where the text lets them be.
+-- The times are as large as their setting says, or as large as the box's width holds. A digit's foot
+-- stands at 0.8 of its line's height and its head at 0.1, and the spaces are kept from there.
 local PULSE = {}; -- the ones in their last seconds
+local plan = { x = {}, w = {}, ns = {}, label = {} };
+
+-- A countdown's name in a tight box.
+local function Short(label)
+	return (string.gsub(string.gsub(label, " · %d+ yd$", ""), " chest$", ""));
+end
+local function IsTime(text)
+	return string.find(text, "%d") or text == "now";
+end
+-- Words ("after boss") are smaller than a time.
+local function NumSize(text, ls, hs, side)
+	return IsTime(text) and hs or min(hs, side and ls + 3 or ls + 1);
+end
+-- (at least a minute's width, so nothing moves when one goes from 1:00 to 0:59 or "now")
+local function NumWidth(text, ls, hs, side)
+	return max(Width("0:00", hs), Width(text, NumSize(text, ls, hs, side)));
+end
+
+local function Plan(list, inner, fs, side)
+	local n = #list;
+	local size, title = CFG.boxHeadSize or 20, side and max(8, fs - 2) or fs;
+	local key = n .. (side and "s" or "l") .. inner .. "/" .. title .. "/" .. size;
+	for i = 1, n do
+		key = key .. "/" .. Shape(list[i].label) .. "/" .. Shape(list[i].text);
+	end
+	if panel.plan == key then
+		return plan;
+	end
+	local function Name(i, short)
+		return short and Short(list[i].label) or list[i].label;
+	end
+	local function Fits(ls, short, hs)
+		local sum = 8 * (n - 1);
+		for i = 1, n do
+			local lw, nw = Width(Name(i, short), ls), NumWidth(list[i].text, ls, hs, side);
+			if side then
+				sum = sum + max(lw, nw);
+			elseif lw + 10 + nw > inner then
+				return false;
+			end
+		end
+		return not side or sum <= inner;
+	end
+	-- too narrow for the names with a fair time: them a little smaller, then short, then smaller still
+	local fair = min(size, 14);
+	local ls, short = title, false;
+	while ls > max(8, title - 2) and not Fits(ls, false, fair) do
+		ls = ls - 1;
+	end
+	if not Fits(ls, false, fair) then
+		ls, short = title, true;
+		while ls > 6 and not Fits(ls, true, fair) do
+			ls = ls - 1;
+		end
+	end
+	local hs = size;
+	while hs > 6 and not Fits(ls, short, hs) do
+		hs = hs - 1;
+	end
+	plan.ls, plan.hs = ls, hs;
+	local sum = 0;
+	for i = 1, n do
+		plan.label[i] = short;
+		plan.ns[i] = NumSize(list[i].text, ls, hs, side);
+		plan.w[i] = side and max(Width(Name(i, short), ls), NumWidth(list[i].text, ls, hs, side)) or inner;
+		sum = sum + plan.w[i];
+	end
+	if side and n > 1 then
+		local gap = max(4, min(14, inner * 0.06, (inner - sum) / (n - 1)));
+		-- the same width for each that fits in it, the rest their own
+		local room, left = inner - gap * (n - 1), n;
+		local even = room / n;
+		for _ = 1, n do
+			room, left = inner - gap * (n - 1), n;
+			for i = 1, n do
+				if plan.w[i] > even then
+					room, left = room - plan.w[i], left - 1;
+				end
+			end
+			even = left > 0 and room / left or even;
+		end
+		local x = 0;
+		for i = 1, n do
+			plan.w[i] = max(plan.w[i], even);
+			plan.x[i] = x;
+			x = x + plan.w[i] + gap;
+		end
+	else
+		plan.x[1], plan.x[2], plan.x[3] = 0, 0, 0;
+		if side then
+			plan.w[1] = inner;
+		end
+	end
+	panel.plan = key;
+	return plan;
+end
+
 local function Heads(list, y, w, pad, fs)
 	for i = #PULSE, 1, -1 do
 		PULSE[i] = nil;
 	end
 	local n = #list;
 	local side = CFG.boxNextLook ~= "lines";
-	local ls, hs, h = max(8, fs - 2), CFG.boxHeadSize or 20, CFG.boxBarHeight or 2;
+	local h = CFG.boxBarHeight or 2;
 	local bars = CFG.boxBars ~= false;
-	local inner = w - 2 * pad;
-	local gap = n > 1 and max(8, min(14, inner * 0.06)) or 0;
-	local col = side and (inner - gap * (n - 1)) / max(1, n) or inner;
-	-- beside each other, the times no wider than their column ("10:00" is about 2.6 times as wide as tall)
-	if side then
-		hs = max(8, min(hs, floor(col / 2.6)));
-	else
-		ls = fs;
-	end
+	local p = n > 0 and Plan(list, w - 2 * pad, fs, side) or plan;
+	local ls, hs = p.ls, p.hs;
 	for i = 1, 3 do
 		local e, hd = list[i], panel.heads[i];
 		if e then
 			local c = COLOR[e.c] or COLOR.timer;
-			local x = side and pad + (i - 1) * (col + gap) or pad;
-			-- words ("after boss") smaller than a time
-			local ns = string.find(e.text, "%d") and hs or e.text == "now" and hs or min(hs, side and max(8, floor(col / 5.2)) or fs + 1);
+			local x, col, ns = pad + p.x[i], p.w[i], p.ns[i];
 			if hd.ls ~= ls then
 				hd.label:SetFont(BOX_FONT, ls);
 				hd.ls = ls;
@@ -2072,23 +2201,26 @@ local function Heads(list, y, w, pad, fs)
 			end
 			local under;
 			if side then
+				local at = y - floor(ls * 0.8 + 6 - hs * 0.1 + 0.5);
 				hd.num:SetJustifyH("LEFT");
 				At(hd.label, "TOPLEFT", x, y);
-				At(hd.num, "TOPLEFT", x, y - ls - 4 - (hs - ns) / 2);
-				under = y - ls - 4 - hs - 5;
+				At(hd.num, "TOPLEFT", x, at - floor((hs - ns) / 2 + 0.5));
+				under = at - floor(hs * 0.8 + 0.5);
 			else
+				local tall = max(hs, ls);
 				hd.num:SetJustifyH("RIGHT");
-				At(hd.label, "TOPLEFT", x, y - (hs - ls) / 2);
-				At(hd.num, "TOPRIGHT", -pad, y - (hs - ns) / 2);
-				under = y - hs - 4;
+				At(hd.label, "TOPLEFT", x, y - floor((tall - ls) / 2 + 0.5));
+				At(hd.num, "TOPRIGHT", -pad, y - floor((tall - ns) / 2 + 0.5));
+				under = y - floor((tall - hs) / 2 + hs * 0.8 + 0.5);
 			end
+			under = under - (bars and 5 or 1);
 			-- (the beat over: its own strength again)
 			local beat = e.soon and CFG.boxPulse ~= false;
 			if hd.num.pulsed and not beat then
 				hd.num:SetAlpha(1);
 				hd.num.pulsed, hd.num.ta = nil, nil;
 			end
-			Say(hd.label, e.label);
+			Say(hd.label, p.label[i] and Short(e.label) or e.label);
 			Tint(hd.label, 0.66, 0.66, 0.7, 1);
 			Say(hd.num, e.text);
 			Tint(hd.num, c[1], c[2], c[3], e.dim and 0.6 or 1);
@@ -2127,6 +2259,59 @@ local function Heads(list, y, w, pad, fs)
 	return y;
 end
 
+-- (1.35.11) A line's name and status within `room`, so they never run into each other: whole; else without
+-- the name's hint (" · spot marked"), then the distance, then "(next)"; else a size or two smaller; else
+-- the name cut short; else both smaller still. Kept on the row until its text or the box's look changes.
+local function Cut(name, size, room)
+	if Width(name, size) <= room then
+		return name;
+	end
+	-- (never within a letter of more than one byte)
+	local ends = {};
+	for at in string.gmatch(name, "()[^\128-\191]") do
+		table.insert(ends, at - 1);
+	end
+	for i = #ends, 2, -1 do
+		local t = (string.gsub(string.sub(name, 1, ends[i]), "[%s%(]+$", "")) .. "..";
+		if Width(t, size) <= room then
+			return t, i - 1;
+		end
+	end
+	return "", 0;
+end
+local function FitRow(row, name, status, fs, ss, room)
+	if row.inN == name and row.inS == status and row.inF == fs and row.inT == ss and row.inW == room and row.inP == widths then
+		return;
+	end
+	row.inN, row.inS, row.inF, row.inT, row.inW, row.inP = name, status, fs, ss, room, widths;
+	local plain = string.gsub(name, " · .*$", "");
+	local bare = string.gsub(plain, " %(next%)$", "");
+	local near = string.gsub(status, " · %d+ yd(|?r?)$", "%1");
+	local function Fits(a, b, f, t)
+		if Width(a, f) + 6 + Width(b, t) <= room then
+			row.outN, row.outS, row.outF, row.outT = a, b, f, t;
+			return true;
+		end
+	end
+	if Fits(name, status, fs, ss) or Fits(plain, status, fs, ss) or Fits(plain, near, fs, ss) or Fits(bare, near, fs, ss)
+			or Fits(bare, near, max(8, fs - 1), max(8, ss - 1)) or Fits(bare, near, max(8, fs - 2), max(8, ss - 2)) then
+		return;
+	end
+	local f, t = fs, ss;
+	while true do
+		if Fits(bare, near, f, t) then
+			return;
+		end
+		local cut, letters = Cut(bare, f, room - 6 - Width(near, t));
+		local last = f <= 8 and t <= 8;
+		if last or letters and letters >= 6 then
+			row.outN, row.outS, row.outF, row.outT = cut, near, f, t;
+			return;
+		end
+		f, t = max(8, f - 1), max(8, t - 1);
+	end
+end
+
 -- One line of the box: a mark in its colour, its name, its time or state, and its bar.
 local box = { n = 0, y = 0 };
 local function Put(name, status, c, frac, barC)
@@ -2139,21 +2324,22 @@ local function Put(name, status, c, frac, barC)
 		row.status = status;
 		row.timed = string.find((string.gsub(status, "|c%x%x%x%x%x%x%x%x", "")), "^%d+:%d%d") and true or false;
 	end
-	local ss = row.timed and ts or min(ts, fs);
-	if row.fs ~= fs or row.ss ~= ss then
-		row.left:SetFont(BOX_FONT, fs);
+	FitRow(row, name, status, fs, row.timed and ts or min(ts, fs), box.w - 2 * pad - 8);
+	local ns, ss = row.outF, row.outT;
+	if row.fs ~= ns or row.ss ~= ss then
+		row.left:SetFont(BOX_FONT, ns);
 		row.right:SetFont(BOX_FONT, ss);
-		row.fs, row.ss = fs, ss;
+		row.fs, row.ss = ns, ss;
 	end
 	local tall = max(fs, ts);
 	At(row.mark, "TOPLEFT", pad, y - (tall - fs) / 2);
 	Size(row.mark, 2, fs);
 	Shade(row.mark, c[1], c[2], c[3], 0.9);
-	At(row.left, "TOPLEFT", pad + 8, y - (tall - fs) / 2);
+	At(row.left, "TOPLEFT", pad + 8, y - (tall - ns) / 2);
 	At(row.right, "TOPRIGHT", -pad, y - (tall - ss) / 2);
-	Say(row.left, name);
+	Say(row.left, row.outN);
 	Tint(row.left, 0.9, 0.9, 0.92, 1);
-	Say(row.right, status);
+	Say(row.right, row.outS);
 	Tint(row.right, 0.7, 0.7, 0.74, 1);
 	SeenOn(row.mark, true);
 	SeenOn(row.left, true);
@@ -2224,7 +2410,7 @@ local function UpdatePanel()
 	y = Heads(heads, y, w, pad, fs);
 	local top = y;
 	if #heads > 0 then
-		y = y - 15;
+		y = y - 12;
 	end
 	box.n, box.y, box.w, box.pad, box.rowH, box.fs, box.ts = 0, y, w, pad, rowH, fs, ts;
 	for _, rec in ipairs(Ordered(hero)) do
@@ -2286,7 +2472,7 @@ local function UpdatePanel()
 		HideRow(panel.rows[i]);
 	end
 	if #heads > 0 and box.n > 0 then
-		At(panel.rule, "TOPLEFT", pad, top - 8);
+		At(panel.rule, "TOPLEFT", pad, top - 7);
 		Size(panel.rule, w - 2 * pad, 1);
 		Shade(panel.rule, 1, 1, 1, 0.08);
 		SeenOn(panel.rule, true);
@@ -2395,7 +2581,7 @@ local function Help()
 	Print(string.format("  splits [lock | unlock | reset] — the splits window %s; pb [clear] — your best runs", OnOff(CFG.splitsShow)));
 	Print("  dps [probe | clear] — the damage log: this run so far, what the client lets it see, or forget every run");
 	Print("  again — restart the run (ends it as a loss and starts it over); a key for it is in Key Bindings > Lair Watch");
-	Print("  gear [debug] — a code with everything your hero wears, to copy into a gear planner; debug shows the game's lines it's made from");
+	Print("  gear [debug] — a code with everything your hero wears and your talents, to copy into a gear planner; debug shows the game's lines it's made from");
 	Print("  edit — edit mode: a grid, and a box over each frame to move it, resize the windows from their corner; Done or Esc leaves it");
 	Print("  pull — the out-of-reach countdown: the time it uses, and how long your pulls took");
 	Print("  portal — the goblin portal: where it is, its height and how it was found, and what stands on it");
@@ -2747,7 +2933,14 @@ SlashCmdList["LAIRWATCH"] = function(msg)
 		Print("counting again from now: play a little, then type /lairs perf again.");
 	elseif cmd == "status" then
 		Status();
+	elseif cmd == "restore" then
+		if LW.saved then
+			LW.saved.Slash(arg, Print);
+		end
 	elseif cmd == "reset" then
+		if LW.saved then
+			LW.saved.Keep(); -- a copy of the settings from before (/lairs restore)
+		end
 		for k, v in pairs(DEFAULTS) do
 			CFG[k] = v;
 		end
@@ -2789,6 +2982,9 @@ events:RegisterEvent("ADDON_LOADED");
 events:RegisterEvent("PLAYER_LEAVING_WORLD");
 events:SetScript("OnEvent", function(_, event, arg1)
 	if event == "ADDON_LOADED" and arg1 == "LairWatch" then
+		if LW.saved then
+			LW.saved.Restore(); -- a main file the game couldn't read: the settings from their copy
+		end
 		LairWatchDB = type(LairWatchDB) == "table" and LairWatchDB or {};
 		DB = LairWatchDB;
 		DB.cfg = type(DB.cfg) == "table" and DB.cfg or {};
@@ -2848,6 +3044,13 @@ events:SetScript("OnEvent", function(_, event, arg1)
 			if DB.cfg[k] == nil then
 				DB.cfg[k] = v;
 			end
+		end
+		if LW.saved then
+			-- 1.35.10: no more than 20 runs kept (50 came as the default, and it went to 200)
+			DB.cfg.dpsRuns = LW.saved.RunsKept(DB.cfg.dpsRuns);
+			DB.cfg.dpsJournalRuns = LW.saved.DetailKept(DB.cfg.dpsJournalRuns);
+			LW.saved.Born();
+			LW.saved.Attach();
 		end
 		CFG = DB.cfg;
 		-- the colours: the saved ones, the drawing's own tables

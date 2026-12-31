@@ -1,23 +1,52 @@
 -- Your hero's gear as a code to copy: /lairs gear (or General > Gear export) opens a window with one
--- line of text, everything worn, for a gear planner outside the game to read. /lairs gear debug shows
--- the game's own lines it's made from, and how the asking for them went.
+-- line of text, everything worn with the talents, the run's abilities and its jewelry, for a gear planner
+-- outside the game to read.
+-- /lairs gear debug shows the game's own lines it's made from, and how the asking for them went.
 --
 -- Where it comes from (the game's own addon messages):
 --   * AZSARMOR, during a run: a row a slot, "slot,rarity,stars,icon,name,set,stats,ilvl,kind,implicit,
 --     affixes,...", rows split by ";". An empty slot is its number alone.
 --   * the bag's lines (AZSACCT): "bag;...", then "bagi;<part>;<item>|<item>|...", then "bagr;...". An
 --     item is fields split by "~".
--- What it sends: one command, "bag <class id> worn", the game's own bag window's request for those lines.
--- (That window asks as you enter the world, and then only while it's open.) It goes out once your gear
--- has come in a run and no whole list has since you entered the world: up to 5 times, 3 seconds apart,
--- until one comes; and once each time the gear window opens during a run. Nothing else is sent.
+--   * your class talents: the game's own setting azsTalents<CLASS>, which the run itself reads.
+--   * AZSACCT "perks;...;owned=...": account talents; "racials;...": the racials picked, as the hero menu
+--     gets them.
+--   * AZSACCT "paragon;...", then a "paragonstat;..." a stat and a "paragonglyph;..." a glyph, then
+--     "paragonend": Paragon points and the glyph.
+--   * AZSSPELLS, during a run: an ability a row, "key,spell,rank,cooldown left,cooldown", by itself and often.
+--     What an ability's cards add up to isn't in there: that's read off the cards themselves (AZSCARDS), whose
+--     lines say what the ability has now and would have ("d18:80:98").
+--   * AZSGEAR, during a run: a piece of jewelry a row, "slot,rarity,key,amount,icon,name,what it gives".
+-- What it sends: four requests, each answered with the lines above and changing nothing: "bag <class id>
+-- worn" (the game's own bag window's), "perks", "racials" and "paragon" (the hero menu's), the last three
+-- as the bare word. They go out once your gear has come in a run: up to 5 times, 3 seconds apart, each only
+-- until its answer has come since you entered the world. The bag's goes once more each time the gear window
+-- opens during a run; the others never go more than those 5 times. Nothing else is sent.
 --
 -- The worn row doesn't say which of its lines the Forge has changed; the item's own entry in the bag
 -- does. So the two are matched by name, item level and affixes.
 --
--- The code: AZG1!<class>!<locale>!<version>!<the AZSARMOR message>!f=<slot>:<line>:<times>,...
+-- The code: AZG1!<class>!<locale>!<version>!<the AZSARMOR message><parts>!f=<slot>:<line>:<times>,...
 -- The message goes in as it came ("|" as %7C, no line breaks); "!f=" lists the reforged items by slot,
--- and is left out when there are none.
+-- and is left out when there are none. The parts before it, each left out when it can't be read (so a
+-- missing part is one not known, and zeros are the game's own word that there's nothing there):
+--   !t=<tree>:<tree>:<tree>   class talents: a digit a talent, its rank, in the game's own order, and
+--                             after them 1 if the tree is open (the game's own positional build)
+--   !a=<digits>               account talents: a digit each, its rank, in ACCOUNT's order
+--   !p=<n>:<n>:<n>:<n>:<n>    Paragon points, in PARAGON's order
+--   !g=<id>:<level>           the glyph: its place in GLYPHS and its level; 0:0 with none in
+--   !r=<active>:<lasting>     racials: the race's id x 10 + the racial's place among that race's
+--   !s=<key>:<rank>:<cooldown>:<d>:<c>:<t>:<a>:<u>:<h>:<b>:<k>:<m>,...   the run's abilities: the cooldown now
+--                             in tenths of a second, then what their cards come to: damage, cooldown,
+--                             targets, area, duration, healing, absorb, critical strike, a passive's
+--                             damage; each empty when it isn't known
+--   !j=<slot>:<key>:<rarity>:<strength>:<rank>,...   the run's jewelry: slot 1 ring, 2 trinket, 3 amulet;
+--                             rarity 0 to 4; a ring's or trinket's strength in tenths, an amulet's rank (the
+--                             other one empty). 0 alone: none worn
+--   !m=<now>:<clock>:<level>  when !s= and !j= are from: 1 the run going on, 0 the last one as it was last
+--                             seen; the run's clock in seconds; the hero's level
+-- A <key> is the game's own, two digits a character: a to z 01 to 26, _ 27, : 28, 0 to 9 30 to 39.
+-- They hold digits, colons and commas only: a planner made before them skips such parts.
 --
 -- Under the code, apart from it, the window lists what each worn item's next reroll and next star cost.
 -- The game works these out and sends them with each item in the bag's lines (0.8.30); a reroll's price is
@@ -39,6 +68,13 @@ local ILVL, NAME, AFFIXES, FLAGS, WORN, LINE = 3, 5, 9, 11, 12, 18;
 local REROLL_GOLD, REROLL_DUST, STARS, STAR_GOLD, STAR_DUST = 14, 21, 17, 26, 27;
 local MAX_STARS = 5;
 local MAX_STEPS = 15;   -- rerolls after which the price stops rising (the game's rules: forge.max)
+
+-- The orders the code counts by (0.8.30). A planner goes by them: a new key goes at the end, none moves.
+local ACCOUNT = { "scholar", "thoughts", "banish", "veteran", "opening", "prospector", "magnetism", "keen", "lucky", "fortune", "lucky_star",
+	"toughness", "swiftness", "dodge", "plating", "mending", "might", "alacrity" };
+local PARAGON = { "crit_damage", "max_health", "lifesteal", "move_speed", "damage_reduction" };
+local GLYPHS = { "long_blade", "wide_edge", "farflight", "wayfarers_step", "wispkeeper", "second_wind",
+	"giant_slayer", "executioner", "prospector", "scholar", "leech", "iron_skin" };
 
 -- ─── reading the lines ───────────────────────────────────────────────────────────────────────
 
@@ -197,6 +233,251 @@ local function Worn(armor, bag)
 	return rows;
 end
 
+-- ─── talents, racials, glyph, Paragon ────────────────────────────────────────────────────────
+--
+-- Each of these gives its part of the code, or nil and why there is none.
+
+local function Place(list, key)
+	for i, k in ipairs(list) do
+		if k == key then
+			return i;
+		end
+	end
+	return nil;
+end
+
+-- The class talents, from the game's own build text ("" with none spent).
+local function TalentPart(class, build)
+	if type(build) ~= "string" then
+		return nil, "the game's setting for them couldn't be read";
+	end
+	local codec = AZS_TALENT_BUILD;
+	local trees = type(AZS_TALENT_TREES) == "table" and AZS_TALENT_TREES[class];
+	if type(codec) ~= "table" or type(codec.parse) ~= "function" or type(codec.legacy) ~= "function" or type(trees) ~= "table" then
+		return nil, "the game's own reader for them wasn't found";
+	end
+	-- (the game reads a build it can't make out as an empty one: that isn't "none spent")
+	if build ~= "" and build ~= "-" and type(codec.hasPoints) == "function" and not codec.hasPoints(build) and string.find(build, "[^0%-]")
+		and not string.find(build, "^v1%.[01]*%.$") then
+		return nil, "a build the game's own reader doesn't know";
+	end
+	local ok, text = pcall(function() return codec.legacy(codec.parse(class, build == "-" and "" or build)); end);
+	if not ok or type(text) ~= "string" or not string.find(text, "^%d+%-[%d%-]*%d$") then
+		return nil, "the game's own reader couldn't read them";
+	end
+	return (string.gsub(text, "%-", ":"));
+end
+
+-- What the game's texts call the parts they leave out.
+local UNSAID = "the game's answer doesn't mention ";
+
+-- Paragon points: "crit_damage=50+max_health=10+...", with `whole` all of them, zeros too.
+local function PointsPart(text, whole)
+	local points, seen = {}, 0;
+	for i = 1, getn(PARAGON) do points[i] = 0; end
+	for _, one in ipairs(Split(text, "+")) do
+		local key, n = string.match(one, "^([%w_]+)=(%d+)$");
+		local at = Place(PARAGON, key);
+		if not at then
+			return nil, "one this version doesn't know (" .. one .. ")";
+		end
+		points[at] = tonumber(n);
+		seen = seen + 1;
+	end
+	if whole and seen ~= getn(PARAGON) then
+		return nil, "the game's list of them wasn't whole";
+	end
+	return table.concat(points, ":");
+end
+
+-- The glyph: "leech=4", or "" where the game's list of them has none in.
+local function GlyphPart(text)
+	if text == "" then
+		return "0:0";
+	end
+	local key, n = string.match(text, "^([%w_]+)=(%d+)$");
+	local at = Place(GLYPHS, key);
+	if not at then
+		return nil, "one this version doesn't know (" .. text .. ")";
+	end
+	return at .. ":" .. tonumber(n);
+end
+
+-- The parts a (account talents), p (Paragon) and g (glyph), and by part why one is missing. From the saved
+-- account: `owned`, the build as "perks" gives it ("scholar=3,thoughts=2,..."), and `paragon` and `glyph`
+-- from the Paragon lines. A build can hold Paragon and a glyph too ("@crit_damage=50+...", "~leech=4"),
+-- but the answer to "perks" comes without them even where there are some (0.8.30): so what it doesn't
+-- mention isn't known, and never none.
+local function AccountParts(account)
+	local part, why = {}, {};
+	local owned, paragon, glyph = account.owned, account.paragon, account.glyph;
+	if type(owned) == "string" then
+		local ranks = {};
+		for i = 1, getn(ACCOUNT) do ranks[i] = 0; end
+		why.p, why.g = UNSAID .. "them", UNSAID .. "it";
+		for _, entry in ipairs(owned ~= "" and Split(owned, ",") or {}) do
+			local mark = string.sub(entry, 1, 1);
+			if mark == "@" then
+				part.p, why.p = PointsPart(string.sub(entry, 2));
+			elseif mark == "~" then
+				part.g, why.g = GlyphPart(string.sub(entry, 2));
+			else
+				local key, n = string.match(entry, "^([%w_]+)=(%d)$");
+				local at = Place(ACCOUNT, key);
+				if at then
+					ranks[at] = tonumber(n);
+				else
+					why.a = "one this version doesn't know (" .. entry .. ")";
+				end
+			end
+		end
+		part.a = not why.a and table.concat(ranks) or nil;
+	end
+	if type(paragon) == "string" then
+		part.p, why.p = PointsPart(paragon, true);
+	end
+	if type(glyph) == "string" then
+		part.g, why.g = GlyphPart(glyph);
+	end
+	return part, why;
+end
+
+-- ─── the run's abilities and jewelry ─────────────────────────────────────────────────────────
+
+-- A key of the game's in digits, two a character; nil for one with others in it.
+local function Digits(key)
+	if type(key) ~= "string" or not string.find(key, "^[a-z0-9_:]+$") then
+		return nil;
+	end
+	return (string.gsub(key, ".", function(c)
+		local b = string.byte(c);
+		return string.format("%02d", c == "_" and 27 or c == ":" and 28 or b <= 57 and b - 48 + 30 or b - 96);
+	end));
+end
+
+-- A list's rows ("a,b,c;a,b,c"), each split by "," into `n` fields at most, the last with what's left.
+local function Rows(msg, n)
+	local out = {};
+	for _, row in ipairs(Split(msg, ";")) do
+		if row ~= "" then
+			local f, from = {}, 1;
+			while getn(f) < n - 1 do
+				local at = string.find(row, ",", from, true);
+				if not at then
+					break;
+				end
+				table.insert(f, string.sub(row, from, at - 1));
+				from = at + 1;
+			end
+			table.insert(f, string.sub(row, from));
+			table.insert(out, f);
+		end
+	end
+	return out;
+end
+
+-- the cards' lines by the game's letters: damage, cooldown, targets, area, duration, healing, absorb,
+-- critical strike, a passive's damage
+local CARD_LINES = { "d", "c", "t", "a", "u", "h", "b", "k", "m" };
+
+-- The abilities: `spells` as AZSSPELLS has them, `cards` what's known of each one's cards, by key.
+local function SpellPart(spells, cards)
+	if type(spells) ~= "string" then
+		return nil;
+	end
+	local out = {};
+	for _, f in ipairs(Rows(spells, 6)) do
+		local key, rank, cd = Digits(f[1]), string.match(f[3] or "", "^%d+$"), tonumber(f[5]);
+		if not key or not rank then
+			return nil, "a line this version can't read (" .. table.concat(f, ",") .. ")";
+		end
+		if tonumber(rank) > 0 then
+			local row = { key, rank, cd and cd >= 0 and cd < 100000 and string.format("%d", floor(cd * 10 + 0.5)) or "" };
+			local has = type(cards) == "table" and type(cards[f[1]]) == "table" and cards[f[1]] or {};
+			for _, l in ipairs(CARD_LINES) do
+				local v = has.rank == tonumber(rank) and tonumber(has[l]);
+				table.insert(row, v and string.format("%d", floor(v + 0.5)) or "");
+			end
+			table.insert(out, table.concat(row, ":"));
+		end
+	end
+	if not out[1] then
+		return nil;
+	end
+	return table.concat(out, ",");
+end
+
+-- What a ring or trinket gives, in tenths: the number in its text that its rounded amount is of (a signed one
+-- before the others). A text in % without it shows a buff held at its cap: the amount itself then. Else nil.
+local function Strength(amount, text)
+	local best;
+	for sign, n in string.gmatch(text, "([%+%-]?)(%d+[%.,]?%d*)") do
+		local v = tonumber((string.gsub(n, ",", ".")));
+		if v and (math.abs(v - amount) < 0.5001 or v < amount and math.abs(v * 100 - amount) < 5.01) and (not best or sign ~= "" and not best.sign) then
+			best = { v = v, sign = sign ~= "" };
+		end
+	end
+	if not best and string.find(text, "%", 1, true) then
+		best = { v = amount };
+	end
+	return best and string.format("%d", floor(best.v * 10 + 0.5));
+end
+
+local JEWEL_SLOTS = { ring = 1, trinket = 2, amulet = 3 };
+
+-- The jewelry, as AZSGEAR has it ("" with none worn).
+local function JewelPart(jewels)
+	if type(jewels) ~= "string" then
+		return nil;
+	end
+	local out = {};
+	for _, f in ipairs(Rows(jewels, 7)) do
+		local slot, rarity, key, amount = JEWEL_SLOTS[f[1]], string.match(f[2] or "", "^%d$"), Digits(f[3]), tonumber(f[4]);
+		if not slot or not rarity or not key or not amount or amount < 0 or amount > 1000000 then
+			return nil, "a line this version can't read (" .. table.concat(f, ",") .. ")";
+		end
+		local strength, rank = "", "";
+		if slot == 3 then
+			rank = string.format("%d", amount);
+		else
+			strength = Strength(amount, f[7] or "") or "";
+		end
+		table.insert(out, table.concat({ slot, key, rarity, strength, rank }, ":"));
+	end
+	return out[1] and table.concat(out, ",") or "0";
+end
+
+-- A racial's number: its race's id x 10 + its place there (of a racial two races have, the lower).
+local function RacialId(key)
+	local best;
+	for _, race in ipairs(type(AZS_GEN) == "table" and type(AZS_GEN.races) == "table" and AZS_GEN.races or {}) do
+		for i, r in ipairs(type(race) == "table" and type(race.racials) == "table" and race.racials or {}) do
+			local id = tonumber(race.id);
+			if id and type(r) == "table" and r.key == key and (not best or id * 10 + i < best) then
+				best = id * 10 + i;
+			end
+		end
+	end
+	return best;
+end
+
+-- `picked`: "<active>,<lasting>", their keys.
+local function RacialPart(picked)
+	if type(picked) ~= "string" then
+		return nil;
+	end
+	local active, lasting = string.match(picked, "^([%w_]+),([%w_]+)$");
+	local a, l = active and RacialId(active), lasting and RacialId(lasting);
+	if not a or not l then
+		return nil, "one this version doesn't know (" .. picked .. ")";
+	end
+	-- (a race's active one is its first)
+	if a % 10 ~= 1 and l % 10 == 1 then
+		a, l = l, a;
+	end
+	return a .. ":" .. l;
+end
+
 -- ─── keeping it ──────────────────────────────────────────────────────────────────────────────
 
 local live = {};   -- the saved gear (its table) that came in this session
@@ -213,7 +494,8 @@ local function ClassId(token)
 end
 
 -- This character's saved gear for the class it plays now (made with `make`), and the class.
--- { armor, at (time()), locale, version (the client's as it came), bag (the raw items worn) }
+-- { armor, at (time()), locale, version (the game's), bag (the raw items worn), talents (the
+-- game's build text), racials ("<active>,<lasting>") }
 local function Mine(make)
 	local token = Token();
 	local name = type(UnitName) == "function" and UnitName("player") or nil;
@@ -235,9 +517,50 @@ local function Mine(make)
 	return t, token;
 end
 
+-- What the game last said of the account, for every hero of it: { owned (its build), at }.
+local function Account(make)
+	local _, db = LW.Settings();
+	if type(db) ~= "table" then
+		return nil;
+	end
+	if type(db.gear) ~= "table" then
+		if not make then
+			return nil;
+		end
+		db.gear = {};
+	end
+	-- (a hero's name in there always has a "-")
+	if type(db.gear.account) ~= "table" then
+		if not make then
+			return nil;
+		end
+		db.gear.account = {};
+	end
+	return db.gear.account;
+end
+
+-- The talents spent for a class, as the game's own setting has them; nil if there's no such setting yet.
+local function TalentBuild(class)
+	if type(GetCVar) ~= "function" then
+		return nil;
+	end
+	local ok, build = pcall(GetCVar, "azsTalents" .. class);
+	return ok and type(build) == "string" and build or nil;
+end
+
 -- a part of the code's head: none of the marks it's split by
 local function Head(s)
 	return (string.gsub(tostring(s or ""), "[!|%s]", ""));
+end
+
+-- The game's version ("0.8.30"), as the server gives it to the game's own addon on entering the world. The
+-- client only knows the version it was built on ("3.3.5"), which stands in while there's no other.
+local function Version()
+	local build = type(AZS) == "table" and AZS.ServerBuild;
+	if type(build) == "string" and string.find(build, "^%d") then
+		return Head(build);
+	end
+	return Head(type(GetBuildInfo) == "function" and (GetBuildInfo()));
 end
 
 -- ─── asking for the bag ──────────────────────────────────────────────────────────────────────
@@ -246,11 +569,15 @@ G.WAIT = 3;    -- seconds an answer is waited for
 G.TRIES = 5;   -- asks in a run, at most (the gear window's own apart)
 
 -- since you entered the world: armor (your gear has come), full (a whole bag list has), tries (asks made
--- for the run), due (when the wait for an answer is over), asked (every ask), bag, bagi, bagr (the lines
--- that came), err (the last error a "bagr" named)
+-- for the run), due (when the wait for an answer is over), asked (every ask), bag, bagi, bagr, perks,
+-- racials (the lines that came), rest (how often those two were asked for, the window's asks included), err
+-- (the last error a "bagr" named), kinds (how many of each of the account's lines came, by their first
+-- word), raw (the last "perks" and "racials" as they came), odd (true by
+-- word: its answers weren't all the same), paragon (whole answers), lines (the last Paragon
+-- lines as they came)
 local ask;
 local function NewAsk()
-	ask = { armor = false, full = false, tries = 0, due = nil, asked = 0, bag = 0, bagi = 0, bagr = 0, err = nil };
+	ask = { armor = false, full = false, tries = 0, due = nil, asked = 0, bag = 0, bagi = 0, bagr = 0, perks = 0, racials = 0, paragon = 0, rest = 0, err = nil, kinds = {}, raw = {}, odd = {}, lines = {} };
 end
 NewAsk();
 G.Refresh = function() end;   -- (the window's, below)
@@ -258,8 +585,14 @@ G.Refresh = function() end;   -- (the window's, below)
 local waiter = CreateFrame("Frame");
 waiter:Hide();
 
--- The request, as the game's own bag window makes it. False if it can't be made.
-local function Ask()
+-- Whether everything asked for has come.
+local function Answered()
+	return ask.full and ask.perks > 0 and ask.racials > 0 and ask.paragon > 0;
+end
+
+-- The requests, as the game's own windows make them: the bag's unless its whole list has come (`again`:
+-- then too), the others while they haven't. False if they can't be made.
+local function Ask(again)
 	local token = Token();
 	local id = token and ClassId(token);
 	if not id or type(AZS) ~= "table" or type(AZS.SendCommand) ~= "function" then
@@ -268,7 +601,17 @@ local function Ask()
 	ask.asked = ask.asked + 1;
 	ask.due = GetTime() + G.WAIT;
 	waiter:Show();
-	AZS.SendCommand("bag " .. id .. " worn");
+	if again or not ask.full then
+		AZS.SendCommand("bag " .. id .. " worn");
+	end
+	if ask.rest < G.TRIES then
+		ask.rest = ask.rest + 1;
+		for _, word in ipairs({ "perks", "racials", "paragon" }) do
+			if ask[word] == 0 then
+				AZS.SendCommand(word);
+			end
+		end
+	end
 	return true;
 end
 
@@ -278,9 +621,9 @@ local function InRun()
 	return ask.armor and ph ~= "dead" and ph ~= "victory";
 end
 
--- For the run: once the gear has come, till a whole list has or the tries are used up.
+-- For the run: once the gear has come, till all has or the tries are used up.
 local function AskForRun()
-	if InRun() and not ask.full and ask.tries < G.TRIES and Ask() then
+	if InRun() and not Answered() and ask.tries < G.TRIES and Ask() then
 		ask.tries = ask.tries + 1;
 		return true;
 	end
@@ -312,7 +655,8 @@ local function OnArmor(msg)
 	mine.armor = msg;
 	mine.at = type(time) == "function" and time() or nil;
 	mine.locale = Head(type(GetLocale) == "function" and GetLocale());
-	mine.version = Head(type(GetBuildInfo) == "function" and (GetBuildInfo()));
+	mine.version = Version();
+	mine.talents = TalentBuild(Token()) or mine.talents;
 	live[mine] = true;
 	if not ask.armor then
 		ask.armor = true;
@@ -364,8 +708,267 @@ local function OnBagEnd(msg)
 	else
 		return;
 	end
-	StopWaiting();
+	if Answered() or ask.tries >= G.TRIES then
+		StopWaiting();
+	end
 	G.Refresh();
+end
+
+-- The Paragon lines, should they come: kept once "paragonend" says that's all of them.
+local function OnParagon(kind, msg)
+	if kind == "paragon" then
+		ask.lines = {};
+	end
+	if getn(ask.lines) < 60 then
+		table.insert(ask.lines, msg);
+	end
+	if kind ~= "paragonend" or not string.find(ask.lines[1], "^paragon;") then
+		return;
+	end
+	ask.paragon = ask.paragon + 1;
+	local points, glyphs, glyph = {}, 0, "";
+	for _, line in ipairs(ask.lines) do
+		if string.find(line, "^paragonstat;") then
+			table.insert(points, (string.match(line, ";key=([%w_]+);") or "?") .. "=" .. (string.match(line, ";points=(%d+);") or "?"));
+		elseif string.find(line, "^paragonglyph;") then
+			-- (the last ones: its name and description stand before them)
+			local key, on, level = string.match(line, "^paragonglyph;key=([%w_]+);.*;equipped=(%d+);level=(%d+);");
+			glyphs = glyphs + 1;
+			if not key then
+				glyph = "?";
+			elseif on ~= "0" and glyph ~= "?" then
+				glyph = key .. "=" .. level;
+			end
+		end
+	end
+	local account = Account(true);
+	if account then
+		account.paragon = points[1] and table.concat(points, "+") or nil;
+		account.glyph = glyphs > 0 and glyph or nil;
+	end
+	if Answered() then
+		StopWaiting();
+	end
+	G.Refresh();
+end
+
+-- Every line of the account's, for debug to count.
+local function OnAccount(msg)
+	local kind = type(msg) == "string" and string.match(msg, "^[%w_]+");
+	if kind then
+		ask.kinds[kind] = (ask.kinds[kind] or 0) + 1;
+		if string.find(kind, "^paragon") then
+			OnParagon(kind, msg);
+		end
+	end
+end
+
+-- An answer to one of the two requests, for debug.
+local function Keep(word, msg)
+	ask[word] = ask[word] + 1;
+	if ask.raw[word] and ask.raw[word] ~= msg then
+		ask.odd[word] = true;
+	end
+	ask.raw[word] = msg;
+end
+
+-- The account's build, should it come: "perks;points=..;...;owned=<build>", more after it after a ";".
+local function OnPerks(msg)
+	Keep("perks", msg);
+	local owned = type(msg) == "string" and string.match(msg .. ";", ";owned=([^;]*);");
+	local account = owned and Account(true);
+	if account then
+		account.owned = owned;
+		account.at = type(time) == "function" and time() or nil;
+	end
+	if Answered() then
+		StopWaiting();
+	end
+	G.Refresh();
+end
+
+-- The racials picked: "racials;c<class id>=<active>,<lasting>;...;all=<active>,<lasting>;...". A class's
+-- own pick comes first, then the one for all.
+local function OnRacials(msg)
+	Keep("racials", msg);
+	if Answered() then
+		StopWaiting();
+	end
+	local token = Token();
+	local id = token and ClassId(token);
+	if not id or type(msg) ~= "string" then
+		return;
+	end
+	local text = msg .. ";";
+	local picked = string.match(text, ";c" .. id .. "=([^;]*);") or string.match(text, ";all=([^;]*);");
+	local mine = picked and Mine(true);
+	if mine then
+		mine.racials = picked;
+	end
+	G.Refresh();
+end
+
+-- ─── the run's lines ─────────────────────────────────────────────────────────────────────────
+--
+-- Kept in the hero's saved gear as `run`: { id (the game's own for the run), spells and jewels (the lines as
+-- they came), cards (by ability: the rank they're for, and what its cards add up to by line), clock, level }.
+-- It stays till the next run's lines come.
+
+local last = {};    -- the lines since you entered the world: spells, jewels
+local offered = {};   -- the cards dealt in this run: by ability and the rank they'd give, their lines
+
+local function RunId()
+	local zone = type(AZS_ZONE) == "table" and AZS_ZONE or {};
+	return zone.hub ~= 1 and zone.hub ~= "1" and zone.run ~= nil and tostring(zone.run) or nil;
+end
+
+-- Whether it's over: its lines are then the end screen's, which clears them.
+local function Over()
+	local ph = type(AZS_RUN) == "table" and AZS_RUN.ph;
+	return ph == "dead" or ph == "victory";
+end
+
+-- This run's record; `make`: a new one in place of another run's.
+local function Run(make)
+	local id = RunId();
+	local mine = id and Mine(make);
+	if not mine then
+		return nil;
+	end
+	if type(mine.run) ~= "table" or mine.run.id ~= id then
+		if not make or Over() then
+			return nil;
+		end
+		offered = {};
+		mine.run = { id = id, cards = {} };
+	end
+	if type(mine.run.cards) ~= "table" then
+		mine.run.cards = {};
+	end
+	return mine.run;
+end
+
+local function Moment(run)
+	local t = type(AZS_GetRunTime) == "function" and AZS_GetRunTime() or type(AZS_RUN) == "table" and AZS_RUN.t;
+	run.clock = tonumber(t) and floor(tonumber(t)) or run.clock;
+	run.level = type(AZS_RUN) == "table" and tonumber(AZS_RUN.lvl) or run.level;
+end
+
+-- What the cards say an ability has now: a card for its next rank names, by line, what's there already.
+local function FromOffer(cards, key)
+	local has = cards[key];
+	local next = has and offered[key] and offered[key][has.rank + 1];
+	for l, v in pairs(next or {}) do
+		has[l] = v.before;
+	end
+end
+
+-- The abilities' ranks: what each one's cards add up to, step by step. A step whose card wasn't seen leaves
+-- them not known, till a card names them again.
+local function Ranks(run)
+	local changed = false;
+	for _, f in ipairs(Rows(run.spells, 6)) do
+		local key, rank = f[1], tonumber(f[3]);
+		if key ~= "" and rank and rank > 0 then
+			local has = type(run.cards[key]) == "table" and run.cards[key];
+			if not has or has.rank ~= rank then
+				changed = true;
+				local new = { rank = rank };
+				local from = has and tonumber(has.rank) or 0;
+				local whole = rank > from and rank - from < 50;
+				if whole and has then
+					for _, l in ipairs(CARD_LINES) do new[l] = has[l]; end
+				elseif whole then
+					for _, l in ipairs(CARD_LINES) do new[l] = 0; end
+				end
+				for r = from + 1, whole and rank or from do
+					local card = offered[key] and offered[key][r];
+					if card then
+						for l, v in pairs(card) do new[l] = v.after; end
+					elseif not (r == 1 and not has and type(AZS_RUN) == "table" and tonumber(AZS_RUN.lvl) == 1) then
+						-- (one there at level 1 is what the hero starts with: no card)
+						for _, l in ipairs(CARD_LINES) do new[l] = nil; end
+					end
+				end
+				run.cards[key] = new;
+				FromOffer(run.cards, key);
+			end
+		end
+	end
+	return changed;
+end
+
+local function OnSpells(msg)
+	if type(msg) ~= "string" or msg == "" or Over() then
+		return;
+	end
+	last.spells = msg;
+	local run = Run(true);
+	if not run then
+		return;
+	end
+	run.jewels = run.jewels or last.jewels;
+	run.spells = msg;
+	Moment(run);
+	-- (these lines come with every cast: the window only follows a new rank)
+	if Ranks(run) then
+		G.Refresh();
+	end
+end
+
+-- An empty line is no jewelry only while none was seen: later it's the end screen's.
+local function OnJewels(msg)
+	if type(msg) ~= "string" or Over() then
+		return;
+	end
+	local run = Run(true);
+	if msg == "" and (run and run.jewels or last.jewels) then
+		return;
+	end
+	last.jewels = msg;
+	if run then
+		run.jewels = msg;
+		Moment(run);
+		G.Refresh();
+	end
+end
+
+-- A hand dealt: "kind=..;...;c=<card>/<card>/...", an ability's card "key,spell,rank,rarity,new,lines,...",
+-- its lines "d18:80:98" each: how much, what the ability has now, what it would have.
+local function OnCards(msg)
+	local hand = type(msg) == "string" and string.match(msg, ";c=(.*)$");
+	if not hand or string.find(";" .. msg, ";kind=jewel;", 1, true) then
+		return;
+	end
+	local run = Run(true);
+	for _, card in ipairs(Split(hand, "/")) do
+		local f = Split(card, ",");
+		local key, rank = f[1], tonumber(f[3]);
+		if key ~= "" and rank and rank > 0 then
+			local lines = {};
+			for l, before, after in string.gmatch(f[6] or "", "(%a)[%d%.]+:([%d%.]+):([%d%.]+)") do
+				before, after = tonumber(before), tonumber(after);
+				if before and after then
+					lines[l] = { before = before, after = after };
+				end
+			end
+			offered[key] = offered[key] or {};
+			offered[key][rank] = lines;
+			if run then
+				FromOffer(run.cards, key);
+			end
+		end
+	end
+end
+
+-- The record the code goes by: this run's, else the last one's; and whether it's the run going on.
+local function RunSeen(mine)
+	local run = mine and type(mine.run) == "table" and mine.run or nil;
+	local on = InRun() and RunId();
+	if not run or on and run.id ~= on then
+		return nil, false;
+	end
+	return run, on and true or false;
 end
 
 -- ─── the texts ───────────────────────────────────────────────────────────────────────────────
@@ -375,13 +978,48 @@ local function OneLine(s)
 	return (string.gsub(string.gsub(s, "[\r\n]", ""), "|", "%%7C"));
 end
 
+-- What there is besides the gear, in the code's order: { key, name, text (the part, or nil), why (there's
+-- none), raw (the game's own text) }.
+local function Parts(mine, token)
+	local account = Account() or {};
+	local parts, why = AccountParts(account);
+	local build = token and TalentBuild(token) or mine and mine.talents;
+	local t, tWhy = TalentPart(token, build);
+	local r, rWhy = RacialPart(mine and mine.racials);
+	local run, now = RunSeen(mine);
+	run = run or {};
+	local s, sWhy = SpellPart(run.spells, run.cards);
+	local j, jWhy = JewelPart(run.jewels);
+	local none = InRun() and "none seen in this run yet" or "the game hasn't sent them: start a run";
+	local when = (s or j) and tonumber(run.clock) and string.format("%d:%d:%s", now and 1 or 0, run.clock, tonumber(run.level) and string.format("%d", run.level) or "") or nil;
+	local SILENT = ask.due and "asking the game" or ask.asked > 0 and "the game hasn't answered" or "the game hasn't sent them: start a run";
+	return {
+		{ key = "t", name = "class talents", text = t, why = tWhy, raw = build },
+		{ key = "a", name = "account talents", text = parts.a, why = why.a or SILENT, raw = account.owned },
+		{ key = "p", name = "Paragon points", text = parts.p, why = why.p or SILENT, raw = account.paragon },
+		{ key = "g", name = "glyph", text = parts.g, why = why.g or SILENT, raw = account.glyph },
+		{ key = "r", name = "racials", text = r, why = rWhy or SILENT, raw = mine and mine.racials },
+		{ key = "s", name = "abilities", text = s, why = sWhy or none, raw = run.spells },
+		{ key = "j", name = "jewelry", text = j, why = jWhy or none, raw = run.jewels },
+		{ key = "m", name = "seen", text = when, why = (s or j) and "the run's clock wasn't known" or "neither abilities nor jewelry", quiet = true },
+	}, run, now;
+end
+
 -- The code, the worn rows (Worn) and the gear it's from; nil with no gear seen.
 function G.Code()
 	local mine, token = Mine();
 	if not mine or type(mine.armor) ~= "string" then
 		return nil;
 	end
+	if live[mine] then
+		mine.version = Version();   -- (the server may name it after the gear came)
+	end
 	local code = table.concat({ "AZG1", string.lower(token), Head(mine.locale), Head(mine.version), OneLine(mine.armor) }, "!");
+	for _, part in ipairs(Parts(mine, token)) do
+		if part.text then
+			code = code .. "!" .. part.key .. "=" .. part.text;
+		end
+	end
 	local rows = Worn(mine.armor, type(mine.bag) == "table" and mine.bag or {});
 	local forged = {};
 	for _, row in ipairs(rows) do
@@ -398,22 +1036,42 @@ end
 -- How the asking went since you entered the world, in a line.
 local function Asking()
 	local token = Token();
-	return string.format("asked=%d; came back: bag=%d bagi=%d bagr=%d; whole list=%s; class id=%s; err=%s", ask.asked, ask.bag, ask.bagi, ask.bagr,
-		ask.full and "yes" or "no", tostring(token and ClassId(token) or "unknown"), OneLine(ask.err or "none"));
+	return string.format("asked=%d; came back: bag=%d bagi=%d bagr=%d perks=%d racials=%d paragon=%d; whole list=%s; class id=%s; err=%s; LairWatch %s; game %s", ask.asked, ask.bag, ask.bagi, ask.bagr, ask.perks, ask.racials, ask.paragon,
+		ask.full and "yes" or "no", tostring(token and ClassId(token) or "unknown"), OneLine(ask.err or "none"),
+		tostring(LW.VERSION), type(AZS) == "table" and type(AZS.ServerBuild) == "string" and OneLine(AZS.ServerBuild) or "not named");
 end
 
--- How the asking went, then the game's own lines: the AZSARMOR message and the bag's items your class
--- wears, one a line. And the gear they're from, nil with none seen.
+-- How the asking went, a line for each part besides the gear, the account's lines that came, then the game's own lines: the AZSARMOR
+-- message and the bag's items your class wears, one a line. And the gear they're from, nil with none seen.
 function G.Debug()
-	local mine = Mine();
+	local mine, token = Mine();
 	local out = { Asking() };
+	for _, part in ipairs(Parts(mine, token)) do
+		table.insert(out, part.name .. ": " .. (part.text and "!" .. part.key .. "=" .. part.text or "not in the code, " .. part.why)
+			.. (type(part.raw) == "string" and "; from \"" .. OneLine(part.raw) .. "\"" or ""));
+	end
+	local kinds = {};
+	for kind, n in pairs(ask.kinds) do
+		table.insert(kinds, kind .. "=" .. n .. (n > 1 and ask.raw[kind] and (ask.odd[kind] and " (not all the same)" or " (all the same)") or ""));
+	end
+	table.sort(kinds);
+	table.insert(out, "account lines that came: " .. (kinds[1] and table.concat(kinds, " ") or "none"));
+	for _, word in ipairs({ "perks", "racials" }) do
+		if type(ask.raw[word]) == "string" then
+			table.insert(out, OneLine(ask.raw[word]));
+		end
+	end
+	for _, line in ipairs(ask.lines) do
+		table.insert(out, OneLine(line));
+	end
+	local own = getn(out);
 	if mine and type(mine.armor) == "string" then
 		table.insert(out, OneLine(mine.armor));
 	end
 	for _, item in ipairs(mine and type(mine.bag) == "table" and mine.bag or {}) do
 		table.insert(out, OneLine(item));
 	end
-	return table.concat(out, "\n"), getn(out) > 1 and mine or nil;
+	return table.concat(out, "\n"), getn(out) > own and mine or nil;
 end
 
 local NONE = "No gear seen yet: start a run, and your gear is read as it begins.";
@@ -467,11 +1125,32 @@ local function Notes(mine, rows)
 			.. ", not seen since you logged in or reloaded.|r Start a run to read it again.");
 	end
 	if ask.due then
-		table.insert(out, "Asking the game which items were reforged...");
+		table.insert(out, "Asking the game which items were reforged and what else you've picked...");
 	elseif type(mine.bag) ~= "table" then
 		table.insert(out, (ask.asked > 0 and "The game hasn't answered with the bag" or "The bag hasn't been seen") .. ", so nothing here says which items were reforged or what they cost.");
 	elseif getn(unknown) > 0 then
 		table.insert(out, "Couldn't tell whether these were reforged: " .. table.concat(unknown, ", ") .. ".");
+	end
+	-- the parts besides the gear: those with the same reason in one sentence
+	local whys, names = {}, {};
+	local parts, run, now = Parts(mine, (Token()));
+	if not now and live[mine] and (run.spells or run.jewels) and tonumber(run.clock) then
+		table.insert(out, string.format("Abilities and jewelry: your last run's, as last seen at %d:%02d.", floor(run.clock / 60), run.clock % 60));
+	end
+	for _, part in ipairs(parts) do
+		if not part.text and not part.quiet then
+			if not names[part.why] then
+				names[part.why] = {};
+				table.insert(whys, part.why);
+			end
+			table.insert(names[part.why], part.name);
+		end
+	end
+	for i, why in ipairs(whys) do
+		whys[i] = table.concat(names[why], ", ") .. " (" .. string.gsub(why, "|", "||") .. ")";
+	end
+	if getn(whys) > 0 then
+		table.insert(out, "Not in the code: " .. table.concat(whys, "; ") .. ".");
 	end
 	return table.concat(out, "\n");
 end
@@ -480,7 +1159,7 @@ end
 
 local win;
 local WIDTH = 720;
-local FIELD_Y, LINE_H = -92, 15;   -- where the text field starts; a price row's height
+local FIELD_Y, LINE_H = -108, 15;   -- where the text field starts; a price row's height
 -- the price table's columns: heading, x, width
 local COLUMNS = { { "", 14, 74 }, { "", 90, 228 }, { "Rerolled", 322, 60 }, { "Next reroll", 386, 100 }, { "The one after", 490, 100 }, { "Next star", 594, 112 } };
 
@@ -647,7 +1326,7 @@ function G.Show(debug)
 	end
 	win.debug = debug;
 	if InRun() then
-		Ask();
+		Ask(true);
 	end
 	Write(true);
 end
@@ -663,7 +1342,7 @@ local function Safely(fn)
 	return function(msg) pcall(fn, msg); end;
 end
 
-local onArmor, onBag = false, false;
+local onArmor, onAccount, onBag = false, false, false;
 local function Hook()
 	if type(AZS) ~= "table" then
 		return;
@@ -672,11 +1351,20 @@ local function Hook()
 		onArmor = true;
 		AZS.On("AZSARMOR", Safely(OnArmor));
 	end
+	if not onAccount and type(AZS.On) == "function" then
+		onAccount = true;
+		AZS.On("AZSACCT", Safely(OnAccount));
+		AZS.On("AZSSPELLS", Safely(OnSpells));
+		AZS.On("AZSGEAR", Safely(OnJewels));
+		AZS.On("AZSCARDS", Safely(OnCards));
+	end
 	if not onBag and type(AZS.OnAcct) == "function" then
 		onBag = true;
 		AZS.OnAcct("bag", Safely(OnBag));
 		AZS.OnAcct("bagi", Safely(OnBagItems));
 		AZS.OnAcct("bagr", Safely(OnBagEnd));
+		AZS.OnAcct("perks", Safely(OnPerks));
+		AZS.OnAcct("racials", Safely(OnRacials));
 	end
 end
 
@@ -687,5 +1375,5 @@ f:SetScript("OnEvent", function()
 	Hook();   -- (if the game's own addon came after this one)
 	StopWaiting();
 	NewAsk();
-	list = nil;
+	list, last = nil, {};
 end);

@@ -1,6 +1,6 @@
 -- LairWatch: the damage log's collector. It records everything the game tells an addon about each
--- run, and keeps it in LairWatch's saved file (LairWatchDB.dps) for the damage log page and for
--- the meters to come.
+-- run, and keeps it in a saved file of its own (the character's, LairWatchLogsDB.runs: Save.lua) for
+-- the damage log page and for the meters to come.
 --
 -- What it reads (all of it what the game hands every addon; nothing is asked of the server):
 --   * The meter lines, once a second (AzerothSurvivorsAPI's Meter.lua): AZSMETER (the run's damage
@@ -20,7 +20,7 @@
 --     here yet. Lines that come many times a second are kept only when they change, at most every
 --     few seconds; cosmetic and menu lines are left out.
 --
--- The record of a run (LairWatchDB.dps.runs[i]), as the damage log page reads it:
+-- The record of a run (LairWatchLogsDB.runs[i]), as the damage log page reads it:
 --   id, when (time()), zone, map, diff, class, secs (run seconds), result, level, dmg, heal,
 --   skills = { { name, spell, school, dmg, hits, crits, critDmg, max, min, over, dot, dots, seen,
 --     skipped, proc } }, heals = { { name, spell, amt } }, tl (damage per second, every 5 s),
@@ -29,7 +29,9 @@
 --   targets = { { name, dmg, hits, kills } }, kills, treasuries = { { got, of } },
 --   group = { { name, class, dmg, heal } }, start / last (AZS_RUN copies), endInfo (AZS_END),
 --   stats (AZS_RUNSTATS at the end), build = { spells, gear, powers }, lines = { "t|PREFIX|line" },
---   done (the run ended), v (the record's version).
+--   done (the run ended), v (the record's version), slim (rounded once finished: Save.lua, which also
+--   joins the hit log's lists into texts, takes them from the older runs and keeps the file small enough
+--   to load).
 -- Since 1.31 (record v 2), with how the ASR Logs addon records a run as the model, written anew:
 --   skills[i].icon (the meter line's icon spell) and .hitName (the spell its hits came under, as
 --   a Treant's under Force of Nature), .pet (the pet or summon whose hits these are); bosses[i]
@@ -46,6 +48,20 @@ local LW = LairWatch;
 local CO = {};
 LW.collect = CO;
 
+-- An update put in while the game runs, then a /reload: a client that keeps the old list of files doesn't
+-- load Save.lua. Nothing is recorded then, and what's saved stays as it is, until the game is restarted.
+if not LW.saved then
+	LW.saved = setmetatable({
+		off = true, MAX_RUNS = 20, MAX_DETAIL = 20,
+		RunsKept = function(v) return v; end, DetailKept = function(v) return v; end,
+		Logs = function()
+			local d = type(LairWatchDB) == "table" and LairWatchDB.dps;
+			return { runs = type(d) == "table" and type(d.runs) == "table" and d.runs or {}, plates = {}, creatures = {} };
+		end,
+		Status = function(print) print("nothing is recorded until you restart the game (Lair Watch was updated while it ran)."); end,
+	}, { __index = function() return function() end; end }); -- anything else asked of it does nothing
+end
+
 local floor, max, min = math.floor, math.max, math.min;
 local getn = table.getn;
 
@@ -57,6 +73,10 @@ CO.MAX_GAINS = 400;  -- build gains kept in a run
 CO.STEP = 5;          -- the timeline's step, run seconds
 CO.MAX_LINES = 40000; -- the journal's lines in one run, at most
 CO.MAX_TARGETS = 60;  -- targets kept by name (the rest summed as "Others")
+-- A run of many hours: these lists stop growing here (its totals, timeline and bosses go on).
+CO.MAX_AURAS = 30000;
+CO.MAX_UNITS = 60000; -- the hit log's targets
+CO.MAX_CHANGES = 5000; -- the stats' and the build's changes, each
 -- Lines that come often: kept only when changed, at most once in this many run seconds.
 CO.EVERY = {
 	AZSRUN = 5, AZSMETER = 5, AZSHEAL = 5, AZSBOSSDMG = 5, AZSGROUP = 5, AZSGROUPHEAL = 5, AZSGROUPBOSS = 5,
@@ -171,17 +191,14 @@ local function Store()
 	LairWatchDB = LairWatchDB or {};
 	local d = LairWatchDB.dps;
 	if type(d) ~= "table" then
-		d = { v = CO.V, runs = {} };
+		d = { v = CO.V };
 		LairWatchDB.dps = d;
-	end
-	if type(d.runs) ~= "table" then
-		d.runs = {};
 	end
 	-- before 1.33.01 a run's length took the treasury's time too (the play clock): put right once,
 	-- from the end screen's time, else less the treasury time the run kept
 	if not d.secsFix then
 		d.secsFix = 1;
-		for _, r in ipairs(d.runs) do
+		for _, r in ipairs(type(d.runs) == "table" and d.runs or {}) do
 			if type(r) == "table" then
 				r.secs = CO.FixSecs(r);
 			end
@@ -190,6 +207,12 @@ local function Store()
 	return d;
 end
 CO.Store = Store;
+-- The recorded runs and what's learned on the way, in their own file: { runs, plates, creatures }.
+local function Log()
+	Store();
+	return LW.saved.Logs();
+end
+CO.Log = Log;
 
 -- A run's length on the game's own clock: the end screen's time, else the length kept less any
 -- treasury time it took in (a record from before 1.33.01 kept the play clock's length).
@@ -207,7 +230,7 @@ end
 
 -- ─── the run being recorded ───────────────────────────────────────────────────────────────────
 
-local run = nil;      -- the record (in LairWatchDB.dps.runs, so it is saved as it grows)
+local run = nil;      -- the record (in LairWatchLogsDB.runs, so it is saved as it grows)
 local runKey = nil;   -- AZS_ZONE.run it belongs to
 local skillBy = {};   -- "name|spell" -> skill row
 local iconRow = {};   -- a meter line's icon spell -> its row: a summon's or an item's hits come under it
@@ -240,23 +263,29 @@ local function Fill(tl, n)
 end
 
 local function Trim()
-	local d = Store();
-	local keep = max(1, floor(tonumber(Cfg().dpsRuns) or 50));
+	local d = Log();
+	local keep = LW.saved.RunsKept(Cfg().dpsRuns);
+	if getn(d.runs) > keep then
+		LW.saved.Bests();
+	end
 	while getn(d.runs) > keep do
 		table.remove(d.runs, 1);
 	end
 	-- the journal only for the newest runs
-	local lines = max(0, floor(tonumber(Cfg().dpsJournalRuns) or 5));
+	local lines = LW.saved.DetailKept(Cfg().dpsJournalRuns);
 	local n = getn(d.runs);
 	for i = 1, n - lines do
-		d.runs[i].lines, d.runs[i].hits = nil, nil;
+		LW.saved.DropDetail(d.runs[i]);
 	end
 end
+CO.Trim = Trim;
 
+local unfitted = false; -- a run was finished and the saved file not measured since (Save.lua)
 local function Finish(why)
 	if not run then
 		return;
 	end
+	unfitted = true;
 	run.secs = max(run.secs or 0, RunNow());
 	run.play, run.playBonus = PlayNow(), bonus;
 	local nb = Bucket(max(run.secs, run.play));
@@ -304,7 +333,7 @@ local function Finish(why)
 	local empty = (run.dmg or 0) == 0 and getn(run.skills) == 0 and (run.secs or 0) < 5;
 	local scrap = not run.endInfo and (run.secs or 0) < CO.MIN_RUN;
 	if why ~= "logout" and (empty or scrap) then
-		local d = Store();
+		local d = Log();
 		for i = getn(d.runs), 1, -1 do
 			if d.runs[i] == run then
 				table.remove(d.runs, i);
@@ -318,7 +347,7 @@ CO.Finish = Finish;
 -- records as one (the biggest kept), and records with nothing in them gone, but the newest when it's
 -- the run going on (a /reload's).
 local function Clean(key)
-	local d = Store();
+	local d = Log();
 	local best = {};
 	for _, r in ipairs(d.runs) do
 		if type(r.id) == "string" then
@@ -342,13 +371,14 @@ end
 CO.Clean = Clean;
 
 local function Start(key)
-	local d = Store();
+	local d = Log();
 	pcall(Clean, key);
 	-- the same run after a /reload: carry on its record
 	local last = d.runs[getn(d.runs)];
 	quiet = {};
 	if last and last.id == key and not last.done then
 		run = last;
+		LW.saved.Unpack(run);
 		quiet = { spell = true, gear = true, armor = true };
 	else
 		local class = type(UnitClass) == "function" and select(2, UnitClass("player")) or nil;
@@ -367,6 +397,10 @@ local function Start(key)
 		end
 		table.insert(d.runs, run);
 		Trim();
+	end
+	-- (its long lists may have been let go to keep the saved file small: Save.lua)
+	for _, k in ipairs({ "lines", "tl", "tlh", "tls", "skills", "heals", "bosses", "targets", "group" }) do
+		run[k] = run[k] or {};
 	end
 	run.cut = nil;
 	runKey = key;
@@ -400,7 +434,7 @@ CO.Start = Start;
 local closedKey = nil; -- a run recorded to its end, whose lines came again
 local rawKey, cutKey;  -- the run's name as it came last, and without its "azs:"
 local function Check()
-	if not Cfg().dpsCollect then
+	if not Cfg().dpsCollect or LW.saved.off then
 		return false;
 	end
 	-- the same run is named "r…" in one line and "azs:r…" in another: one key for both
@@ -433,7 +467,7 @@ local function Check()
 			run = nil;
 		end
 		-- a run already recorded to its end (the game sends its lines again after it): not again
-		for _, r in ipairs(Store().runs) do
+		for _, r in ipairs(Log().runs) do
 			if r.id == key and r.done and r.endInfo then
 				closedKey, runKey = key, nil;
 				return false;
@@ -930,6 +964,7 @@ CO.ReadHits = ReadHits;
 -- (AZSPLAYERBUFFS, by key), debuff (AZSDEBUFFS: bosses and guardians, "id:spell"), clog (the
 -- combat log's aura events, any unit), and only these kinds were watched: a target with no
 -- debuff interval was not seen either way unless its kind covers it.
+-- (As saved, run.auras, run.foeCasts and run.dict's lists are joined into one text each: SV.Pack.)
 CO.MAX_HITS = 150000;
 local dictS, dictG = {}, {};
 local hitBuf, hitB = {}, nil;
@@ -981,6 +1016,9 @@ end
 GIdx = function(guid, name)
 	local k = tostring(guid or name or "?");
 	local i = dictG[k];
+	if not i and getn(run.dict.g) >= CO.MAX_UNITS then
+		return 0; -- not kept by name any more
+	end
 	if not i then
 		table.insert(run.dict.g, k);
 		i = getn(run.dict.g);
@@ -992,7 +1030,7 @@ end
 
 -- The health in percent of the unit you target or point at, when a hit lands on it (the client
 -- gives a unit's health only for those); its creature's full health is learned on the way
--- (LairWatchDB.dps.creatures, by entry, the most seen).
+-- (LairWatchLogsDB.creatures, by entry, the most seen).
 UnitHp = function(guid)
 	if type(guid) ~= "string" or type(UnitGUID) ~= "function" or type(UnitHealthMax) ~= "function" then
 		return nil;
@@ -1061,8 +1099,11 @@ LogHit = function(t, si, amt, flags, gi, over, hp)
 end
 
 local function CloseAura(ak, o, t)
-	table.insert(run.auras, string.format("%s|%s|%s|%.1f|%.1f|%s", o.kind, tostring(o.key), tostring(o.tgt or ""), o.on, t, tostring(o.st or 1)));
 	open[ak] = nil;
+	if getn(run.auras) >= CO.MAX_AURAS then
+		return;
+	end
+	table.insert(run.auras, string.format("%s|%s|%s|%.1f|%.1f|%s", o.kind, tostring(o.key), tostring(o.tgt or ""), o.on, t, tostring(o.st or 1)));
 end
 
 -- A damaging debuff on an enemy, from its ticks (the client sees no debuffs on regular enemies):
@@ -1088,7 +1129,7 @@ DotClose = function(now)
 	for k, o in pairs(dotOpen) do
 		if not now or now - o.last > CO.DOT_GAP then
 			-- one tick alone is more likely a ground spell passing over (Rain of Fire) than a debuff
-			if o.last > o.on then
+			if o.last > o.on and getn(run.auras) < CO.MAX_AURAS then
 				table.insert(run.auras, string.format("dot|%s|%s|%.1f|%.1f|1", tostring(o.skill), tostring(o.gi), o.on, o.last));
 			end
 			dotOpen[k] = nil;
@@ -1243,7 +1284,7 @@ local function OnStats(msg)
 				ch[k], any = "", true;
 			end
 		end
-		if any then
+		if any and getn(run.statlog) < CO.MAX_CHANGES then
 			table.insert(run.statlog, { t = t, ch = ch });
 		end
 	end
@@ -1260,7 +1301,9 @@ end
 
 local function OnBuild(kind)
 	return function(msg)
-		table.insert(run.buildlog, { t = PlayNow(), kind = kind, line = tostring(msg or "") });
+		if getn(run.buildlog) < CO.MAX_CHANGES then
+			table.insert(run.buildlog, { t = PlayNow(), kind = kind, line = tostring(msg or "") });
+		end
 	end
 end
 
@@ -1329,7 +1372,7 @@ local function OnCommand(msg)
 	Journal("OUT", msg);
 	HandAct(msg);
 	local i = tonumber(string.match(tostring(msg or ""), "^pick (%d+)"));
-	if i then
+	if i and getn(run.picks) < CO.MAX_CHANGES then
 		local hand = type(AZS_CARDS) == "table" and AZS_CARDS.cards or {};
 		local keys = {};
 		for _, c in ipairs(hand) do
@@ -1501,7 +1544,7 @@ local function ProbeUnit(u)
 	-- each creature's full health, kept across runs, by zone difficulty (it grows over a run too:
 	-- the time it was seen is kept with it)
 	if hpm and hpm > 0 and entry then
-		local d = Store();
+		local d = Log();
 		d.creatures = d.creatures or {};
 		local c = d.creatures[tostring(entry)];
 		if not c then
@@ -1538,7 +1581,7 @@ CO.ProbeUnit = ProbeUnit;
 -- The nameplates: the client's own plates (WorldFrame children with the Nameplate-Border art, as
 -- the game's UI finds them) carry each visible enemy's health on their bar (raw health, its full
 -- health the bar's top) and its name. Read twice a second: each enemy's full health by name is
--- learned (LairWatchDB.dps.plates), and a hit on an enemy whose name only one plate shows (or whose
+-- learned (LairWatchLogsDB.plates), and a hit on an enemy whose name only one plate shows (or whose
 -- plates all stand at the same health) takes its health then. Plates show no debuffs on this client.
 local PLATE_BORDER = "Interface\\Tooltips\\Nameplate-Border";
 local plateSet, plateN = {}, -1;
@@ -1751,7 +1794,7 @@ local function ReadPlates()
 		end
 	end
 	local now, shown, seen = {}, 0, {};
-	local d = Store();
+	local d = Log();
 	d.plates = d.plates or {};
 	local k = tostring(run.diff or "") .. "@" .. tostring(floor((RunNow() or 0) / 60));
 	for f in pairs(plateSet) do
@@ -2314,22 +2357,31 @@ F:SetScript("OnEvent", function(_, event, ...)
 			run.play, run.playBonus = PlayNow(), bonus;
 			pcall(FlushHits);
 		end
-	elseif run then
-		Finish("logout"); -- logging out or a /reload: kept as it stands, carried on after
+		-- the runs finished since the last look, made small and measured while the screen loads
+		if unfitted then
+			unfitted = false;
+			LW.saved.Fit(run);
+		end
+	elseif event == "PLAYER_LOGOUT" then
+		-- logging out or a /reload: the run kept as it stands (carried on after), then the whole file
+		-- made one the game can load, last of all and whatever went before
+		LW.saved.Final(run and function() Finish("logout"); end);
+		run, runKey = nil, nil;
 	end
 end);
 CO.Hook();
 
 -- /lairs dps: what is being recorded.
 function CO.Status(print)
-	local d = Store();
+	local d = Log();
 	print(string.format("damage log: %s, %d runs kept (newest last).", Cfg().dpsCollect and "on" or "off", getn(d.runs)));
+	LW.saved.Status(print);
 	if run then
 		print(string.format("this run: %d damage, %d healing, %d skills, %d targets, %d bosses, %d journal lines, %s.",
 			floor(run.dmg or 0), floor(run.heal or 0), getn(run.skills), getn(run.targets), getn(run.bosses), getn(run.lines or {}),
 			LW.Clock and LW.Clock(run.secs or 0) or tostring(run.secs)));
 	end
-	print("Load LairWatch.lua (WTF\\Account\\...\\SavedVariables) into the damage log page after a /reload or logout.");
+	print("Load LairWatch.lua (your character's: WTF\\Account\\(account)\\(realm)\\(character)\\SavedVariables) into the damage log page after a /reload or logout.");
 end
 
 -- /lairs dps probe: what this client has let an addon see so far this run (the feasibility checks).
@@ -2411,7 +2463,8 @@ end
 
 -- Forget every recorded run.
 function CO.Clear()
-	local d = Store();
+	local d = Log();
 	d.runs = {};
+	Store().runs = nil; -- (an earlier version's, while they're still there)
 	run, runKey = nil, nil;
 end

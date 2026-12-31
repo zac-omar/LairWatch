@@ -82,8 +82,7 @@ function ME.Run()
 	if cur then
 		return cur, true;
 	end
-	local d = LairWatchDB and LairWatchDB.dps;
-	local runs = d and d.runs;
+	local runs = LW.collect and LW.collect.Log().runs;
 	if type(runs) == "table" and getn(runs) > 0 then
 		return runs[getn(runs)], false;
 	end
@@ -454,7 +453,9 @@ local function PBMigrate(d)
 	if d.pbv == 2 then
 		return;
 	end
-	d.pbv = 2;
+	if LW.saved and not LW.saved.attached then
+		return; -- the runs aren't read yet: they say which class
+	end
 	local pb = d.pb;
 	local old = {};
 	for key, e in pairs(pb) do
@@ -465,7 +466,7 @@ local function PBMigrate(d)
 	for _, key in ipairs(old) do
 		local e = pb[key];
 		local class;
-		for _, r in ipairs(d.runs or {}) do
+		for _, r in ipairs(LW.saved.Logs().runs) do
 			if e.id and r.id == e.id then
 				class = r.class;
 			end
@@ -489,11 +490,12 @@ local function PBMigrate(d)
 			pb[key] = nil;
 		end
 	end
+	d.pbv = 2;
 end
 
 local function PBStore()
 	LairWatchDB = LairWatchDB or {};
-	LairWatchDB.dps = LairWatchDB.dps or { runs = {} };
+	LairWatchDB.dps = LairWatchDB.dps or {};
 	LairWatchDB.dps.pb = LairWatchDB.dps.pb or {};
 	PBMigrate(LairWatchDB.dps);
 	return LairWatchDB.dps.pb;
@@ -636,15 +638,20 @@ function ME.PortalBackfill(force)
 	if backfilled and not force then
 		return;
 	end
-	backfilled = true;
+	if LW.saved and not LW.saved.attached then
+		return; -- the runs aren't read yet: they show the portals
+	end
 	local d = LairWatchDB and LairWatchDB.dps;
 	if type(d) ~= "table" or type(d.pb) ~= "table" then
 		return;
 	end
 	local byId = {};
-	for _, r in ipairs(d.runs or {}) do
-		if r.id then
-			byId[r.id] = r;
+	-- (runs on their way out of the account's file are all still there for this session)
+	for _, list in ipairs({ type(d.runs) == "table" and d.runs or {}, LW.saved.Logs().runs }) do
+		for _, r in pairs(list) do
+			if type(r) == "table" and r.id then
+				byId[r.id] = r;
+			end
 		end
 	end
 	for _, e in pairs(d.pb) do
@@ -669,6 +676,7 @@ function ME.PortalBackfill(force)
 			e.portalKnown = ok;
 		end
 	end
+	backfilled = true; -- (not before: one that failed is tried again at the save)
 end
 
 -- A boss fight ended (Collect.lua): its kill time, and each boss's best.
